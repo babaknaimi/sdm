@@ -320,10 +320,8 @@
             ev <- x@models[[sinfo[1]]][[sinfo[2]]][[as.character(input$modelID7)]]@evaluation[[as.character(input$wtest7)]]
             s2 <- calibration(ev)@statistic
           }
-          df <- data.frame(matrix(nrow=5,ncol=2))
-          colnames(df) <- c('Statistic','Value')
-          df[,1] <- c(names(s1),'Calibrartion')
-          df[,2] <- c(s1[[1]],s1[[2]],s1[[3]][1],s1[[4]],s2)
+          df <- data.frame(Statistic = c(names(s1),'Calibration'),
+                           Value = c(sapply(s1,function(v) v[[1]]),s2))
           output$thTable2 <- shiny::renderTable({
             df
           })
