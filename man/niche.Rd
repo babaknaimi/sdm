@@ -33,6 +33,13 @@ niche(x, h, n, .size, plot, out,...)
   \item{...}{additional arguments including the argument \code{gg} (see details) and other arguments passed to the plot function}
   }
 \details{
+For a \code{SpatRaster} and a \code{SpatVector} or \code{sdmdata},
+use \code{n=c("rain","temp","bird")} to select two raster layers and the
+species column by name. With several possible species columns in a point
+vector, specify the third name. With presence-only coordinates, supply
+just the two predictors. If both coordinate systems are known, points
+are projected to the raster CRS before extraction.
+
 As an additional argument, a user may specify \code{gg} which is logical, specifies whether the plot should be generated using the ggplot2 package (if the package is installed), otherwise, the terra package is used to generate the plot.
   
 - \code{...}: additional arguments for the \code{plot} function (e.g., xlab, ylab, main, col, ...) can be used with the function

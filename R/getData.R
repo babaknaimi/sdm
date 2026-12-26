@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  August 2025
-# Version 1.3
+# Date (last update):  Dec. 2026
+# Version 1.5
 # Licence GPL v3
 #--------
 
@@ -13,7 +13,7 @@
   n <- c('rID',n)
   #------
   w <- match(ind,d@features$rID)
-  d@features[w,n]
+  d@features[w,n,drop=FALSE]
 }
 
 
@@ -32,10 +32,14 @@
     if (!is.null(d@species[[s]]@abundance)) {
       w <- match(ind,d@species[[s]]@abundance$rID)
       o[,s] <- d@species[[s]]@abundance$abundance[w]
+    } else if (!is.null(.getNumericalRecords(d@species[[s]]))) {
+      w <- match(ind,d@species[[s]]@numerical$rID)
+      o[,s] <- d@species[[s]]@numerical$value[w]
     } else if (!is.null(d@species[[s]]@Multinomial)) {
       w <- match(ind,d@species[[s]]@Multinomial$rID)
       o[,s] <- d@species[[s]]@Multinomial$name[w]
     } else {
+      o[,s] <- rep(NA_real_,length(ind))
       if (!is.null(d@species[[s]]@presence)) {
         w <- which(ind %in% d@species[[s]]@presence)
         if (length(w) > 0) o[w,s] <- 1
@@ -70,6 +74,54 @@
   if (length(formula) == 3) formula <- as.formula(paste('~',deparse(formula[[3]])))
   model.matrix(formula,data)[,-1,drop=FALSE]
 }
+
+# Standardize the expanded design, including indicator columns, once per fit.
+.fitMatrix <- function(formula,data,scale=FALSE) {
+  x <- .getData.sdmMatrix(formula,data)
+  if (scale) {
+    center <- apply(x,2,min)
+    divisor <- apply(x,2,max) - center
+  } else {
+    center <- colMeans(x)
+    divisor <- apply(x,2,sd)
+  }
+  divisor[!is.finite(divisor) | divisor == 0] <- 1
+  frame <- list(center=center,divisor=divisor)
+  list(x=.scaleMatrix(x,frame),frame=frame)
+}
+
+.scaleMatrix <- function(x,frame) {
+  x <- x[,names(frame$center),drop=FALSE]
+  sweep(sweep(x,2,frame$center,'-'),2,frame$divisor,'/')
+}
+
+.predictMatrix <- function(object,formula,data,frame=NULL,scale=FALSE) {
+  saved <- attr(object,'sdmScale',exact=TRUE)
+  # Older fitted objects did not retain the scale of expanded features.
+  if (is.null(saved)) return(.getData.sdmMatrix(formula,data,normalize=TRUE,frame=frame,scale=scale))
+  .scaleMatrix(.getData.sdmMatrix(formula,data),saved)
+}
+
+# GAM smooths and polynomial terms apply only to continuous predictors.
+# Give an expanded factor one reference level and keep its remaining indicators linear.
+.smoothFormula <- function(v,data,method,...) {
+  n <- setdiff(names(data),v@response)
+  nFact <- NULL
+  for (f in names(v@varInfo$categorical)) {
+    vars <- intersect(paste0(f,'__',v@varInfo$categorical[[f]]$levels),n)
+    n <- setdiff(n,vars)
+    if (length(vars)) {
+      vars <- vars[colSums(data[,vars,drop=FALSE]) > 0]
+      if (length(vars)>1) nFact <- c(nFact,vars[-1])
+    }
+  }
+  if (!length(n)) {
+    if (!length(nFact)) stop('No varying categorical predictors available for fitting.')
+    return(.getFormula(c(v@response,nFact),env=parent.frame()))
+  }
+  method(n=c(v@response,n),nFact=nFact,...,env=parent.frame())
+}
+#--------
 .getData.sdmY <- function(formula,data) {
   data[,as.character(formula[[2]])]
 }

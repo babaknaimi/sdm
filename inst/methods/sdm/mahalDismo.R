@@ -1,23 +1,32 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  April 2018
-# last update: April 2018
-# Version 1.0
+# last update: Dec. 2026
+# Version 1.1
 # Licence GPL v3
 
 #-------------
-methodInfo <- list(name=c('mahal.dismo','MahalDismo','mahalanoubisDismo','mahal.dis','mahalD'),
+methodInfo <- list(name=c('mahal.dismo','MahalDismo','mahalanoubisDismo','mahalanobisDismo','mahal.dis','mahalD'),
                    packages=c('dismo'),
                    modelTypes = c('po'),
                    fitParams = list(formula='standard.formula',data='sdmDataFrame'),
-                   fitSettings = NULL,
+                   fitSettings = list(score='dismo'),
                    fitFunction = '.mahalDismo',
-                   settingRules = NULL,
+                   settingRules = function(x='sdmVariables',f='fitSettings') {
+                     # A full set of indicators makes the covariance singular.
+                     factors <- x@varInfo$categorical
+                     if (length(factors)) {
+                       warning('mahal.dismo omits categorical predictors: ',paste(names(factors),collapse=', '),call.=FALSE)
+                       f$indicators <- unlist(lapply(names(factors),function(n)
+                         paste0(n,'__',factors[[n]]$levels)),use.names=FALSE)
+                     }
+                     list(fitSettings=f)
+                   },
                    tuneParams = NULL,
                    predictParams=list(object='model',x='sdmDataFrame'),
                    predictSettings=NULL,
-                   predictFunction='predict',
+                   predictFunction='.predictMahalDismo',
                    #------ metadata (optional):
-                   title='Domain',
+                   title='Mahalanobis distance',
                    creator='Babak Naimi',
                    authors=c('Robert J. Hijmans'), # authors of the main method
                    email='naimi.b@gmail.com',
@@ -31,5 +40,5 @@ methodInfo <- list(name=c('mahal.dismo','MahalDismo','mahalanoubisDismo','mahal.
                                           
                    )
                    ),
-                   description="Distribution model based on the Mahalanobis distance"
+                   description="Mahalanobis distance. The default dismo score can be negative. Use score='chisq' for bounded similarity to the presence centroid."
 )

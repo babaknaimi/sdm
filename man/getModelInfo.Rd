@@ -36,6 +36,13 @@ getModelObject(x, id, species, method, replication, run)
   }
 \details{
 In \code{getModelInfo}, as additional arguments, you can use the arguments in the function \code{getModelId} to specify which records should be returned.
+With \code{getModelInfo(x, pca=TRUE)}, each row also reports whether the
+successful fit used PCA (\code{pca}), the original variables (\code{pcaVariables}),
+the retained components (\code{pcaComponents}), preprocessing (\code{pcaScale})
+and the fraction of input variance explained (\code{pcaVariance}). These
+describe the training split for that model. Values unavailable in older
+saved models are reported as missing. The standard columns are unchanged
+when this option is omitted.
 
 }
 
@@ -56,26 +63,17 @@ Naimi, B., Araujo, M.B. (2016) sdm: a reproducible and extensible R platform for
 \url{https://www.biogeoinformatics.org/}
 }
 
-\seealso{# }
+\seealso{\code{\link{getEvaluation}}, \code{\link{sdm}}}
 
 \examples{
-
-file <- system.file("external/model.sdm", package = "sdm")
-
-m <- read.sdm(filename = file)
-
-getModelInfo(x = m)
-
-# getModelId(x = m)
-
-# getModelId(x = m, method = 'brt')
-
-obj <- getModelInfo(x = m, id = 3) # obj is the fitted BRT model (through the gbm package)
-
-class(obj) # the class of the model object
-
-summary(obj)
-
+file <- system.file("external/pa_df.csv", package="sdm")
+d <- sdmData(sp ~ b15 + NDVI, train=read.csv(file))
+m <- sdm(sp ~ b15 + NDVI, data=d, methods="glm", var.importance=FALSE)
+getModelInfo(m)
+id <- getModelId(m, method="glm")
+obj <- getModelObject(m, id=id[1])
+class(obj)
+coef(obj)
 }
 
 \keyword{model}

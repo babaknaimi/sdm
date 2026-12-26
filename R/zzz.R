@@ -1,19 +1,20 @@
-.onAttach <- function(libname, pkgname) {
-  pkg.info <- utils::packageDescription('sdm') 
-  packageStartupMessage(paste("sdm ", pkg.info[["Version"]], " (", pkg.info["Date"], ")", sep=""))
-  #.containers_env <<- new.env()
-  #assign('a',.replicateMethods$new(),envir = .containers_env)
+# Date (last update):  Dec. 2026
+# Version 1.1
+# Licence GPL v3
+#---------
+
+# Namespace-only calls and workers use the same registration state.
+.onLoad <- function(libname,pkgname) {
+  .sdmOptions$addOption('sdmLoaded',FALSE)
   if (.is.installed('dismo')) {
-    jar <- paste(system.file(package="dismo"), "/java/maxent.jar", sep='')
+    jar <- system.file('java/maxent.jar',package='dismo')
     .sdmOptions$addOption('maxJar',file.exists(jar))
   }
-  .sdmOptions$addOption('sdmLoaded',FALSE)
-  
-  invisible(0)
+  invisible(NULL)
 }
 
-.onUnload <- function(libpath) {
-  if (".sdmMethods$userFunctions" %in% search()) detach('.sdmMethods$userFunctions')
-  invisible(0)
+.onAttach <- function(libname,pkgname) {
+  pkg.info <- utils::packageDescription('sdm',lib.loc=libname)
+  packageStartupMessage(paste("sdm ",pkg.info[["Version"]]," (",pkg.info[["Date"]],")",sep=""))
+  invisible(NULL)
 }
-

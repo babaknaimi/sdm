@@ -18,14 +18,16 @@ aoa(x, d, vi = NULL)
 \arguments{
   \item{x}{a \code{SpatRaster} object with predictors used to train SDMs}
   \item{d}{a  \code{sdmdata} or \code{sdmModels} object}
-  \item{vi}{optional; a numeric vector of variable importance values of the variables in \code{x}; vi should have the same length as the number of variables in \code{x}}
-  }
+  \item{vi}{optional finite, non-negative weights, one per layer. At least one weight must be positive. A named vector is recommended. Its names must match the layer names exactly, in any order. If \code{vi} is unnamed, a warning is issued and weights are taken in the order of \code{names(x)}.}
+}
 \details{
-The output of this function is a raster with values ranging between 0 and 1. It can be inferred as the degree of similarity between values of the environmental variables at each pixel and training range. When the values of all variables in \code{x} are within the range used to train the models (training range), the output of \code{aoa} is 1. Less than 1 refers to degree of dissimilarity to the range (it may be the proportion of variables outside of the training range; smaller value is more dissimilar) .
+Each layer of \code{x} must name a distinct predictor. The result is the fraction of these predictors covered by the training data at each cell, or the weighted fraction if \code{vi} is supplied. Independent test records do not extend the reference range. A missing value in a predictor with positive weight gives a missing result.
 
-The \code{aoa} function can be used when the predict or ensemble function is used to predict or project distribution in a new area or a new time (e.g., future) where it is likely to have pixels with values outside of the training range.
-By using the variable importance, higher weights are given to more important variables to assess similarity.
+A numeric predictor is covered from its training minimum to its training maximum, inclusive. A categorical predictor is covered if its level occurred in training. For categorical rasters, the active labels are matched to training levels. An unlabelled raster may supply numeric category codes when the training levels are those codes.
 
+For example, suppose temperature is in range and the habitat is new. With equal weights the fraction is 0.5. With \code{vi = c(habitat = 1, temperature = 4)} the weighted fraction is 0.8, regardless of the order of these layers. A value of 1 indicates coverage for every predictor with positive weight. This does not establish that their combination occurred together in training.
+
+The output is a continuous score between 0 and 1. A user can choose a cut-off for a particular application, for example \code{aoa(x, d, vi) >= 0.8}. The function does not impose a threshold.
 }
 
 \value{
@@ -73,6 +75,9 @@ aoa_layer <- aoa(x = preds, d = d) # provide whole extent predictor layers (pred
 aoa_layer # a SpatRaster object with values ranging from 0 (highly dissimilar) to 1 (very similar)
 
 plot(aoa_layer)
+
+# An illustrative user-selected threshold, including pixels at exactly 0.8
+applicable <- aoa_layer >= 0.8
 
 }
 

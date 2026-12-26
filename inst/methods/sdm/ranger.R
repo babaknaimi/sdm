@@ -1,12 +1,12 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  July 2025
-# Version 1.2
+# Date (last update):  Dec. 2026
+# Version 1.5
 # Licence GPL v3
 
 #-------------
 methodInfo <- list(name=c('ranger','rangerRF','rangerForest'),
                    packages='ranger',
-                   modelTypes = c('pa','pb','ab','n'),
+                   modelTypes = c('pa','pb','ab','gaussian','n'),
                    fitParams = list(formula='standard.formula',data='sdmDataFrame'),
                    fitSettings = list(num.trees=1000,
                                       mtry=NULL,
@@ -18,12 +18,29 @@ methodInfo <- list(name=c('ranger','rangerRF','rangerForest'),
                                       verbose = FALSE
                    ),
                    fitFunction = 'ranger',
-                   settingRules = NULL,
+                   settingRules = function(x='sdmVariables',f='fitSettings') {
+                     if (x@distribution %in% c('poisson','gaussian')) f[['probability']] <- FALSE
+                     # The Poisson rule shrinks an empty leaf towards its parent.
+                     if (x@distribution == 'poisson') {
+                       if ('poisson.tau' %in% names(formals(ranger::ranger))) f[['splitrule']] <- 'poisson'
+                       else warning('This ranger version lacks the Poisson rule. Using the regression default.')
+                     }
+                     list(fitSettings=f)
+                   },
                    tuneParams = NULL,
                    predictParams=list(object='model',data='sdmDataFrame'),
                    predictSettings=list(type='response',num.threads=1,se.method = "infjack",verbose=FALSE,seed=NULL),
                    predictFunction=function(object,data,type,num.threads,se.method,verbose,seed) {
-                     predict(object,data=data,type=type,num.threads=num.threads,verbose=verbose,seed=seed)$predictions[,2]
+                     p <- predict(object,data=data,type=type,num.threads=num.threads,verbose=verbose,seed=seed)$predictions
+                     if (!is.matrix(p)) return(p)
+                     if (!identical(object$treetype,'Probability estimation') || !type %in% c('response','se')) return(p[,2])
+                     # A numeric response gives unnamed columns in the fitted class order.
+                     # Factor probabilities are named and can use a different order.
+                     classes <- colnames(p)
+                     if (is.null(classes) && is.null(object$forest$levels)) classes <- object$forest$class.values
+                     if (ncol(p)!=2L || length(classes)!=2L || anyNA(classes) || anyDuplicated(classes) || !'1' %in% classes)
+                       stop('Cannot identify the presence class in the ranger probabilities.')
+                     p[,match('1',classes)]
                    },
                    #------ metadata (optional):
                    title='Random Forest (Ranger)',

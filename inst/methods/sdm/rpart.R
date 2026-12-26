@@ -1,12 +1,12 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  July 2017
-# Version 1.1
+# Date (last update):  Dec. 2026
+# Version 1.2
 # Licence GPL v3
 
 #-------------
 methodInfo <- list(name=c('rpart','RPART'),
                    packages='rpart',
-                   modelTypes = c('pa','pb','ab','n'),
+                   modelTypes = c('pa','pb','ab','gaussian','n'),
                    fitParams = list(formula='standard.formula',data='sdmDataFrame'),
                    fitSettings = list(model=FALSE,x=FALSE,y=FALSE,method='anova'),
                    fitFunction = 'rpart',

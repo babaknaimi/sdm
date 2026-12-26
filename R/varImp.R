@@ -1,195 +1,237 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  July 2016
-# Last update :  Feb 2024
-# Version 3.4
+# Date (last update):  Dec. 2026
+# Version 3.12
 # Licence GPL v3
 #----------------------
-
-
-# ._varImp <- function(pv,pred,sp,nsim=5) {
-#   # if the datatype is different than sdmDataFrame, then it should be updated to support...
-#   ww <- names(pv[[2]])[which(names(pv[[2]]) != sp)]
-#   dd <- pv[[2]]
-#   obs <- pv[[2]][,sp]
-#   d1 <- pred(pv)
-#   vi <- vj <- rep(NA,nsim)
-#   varImp1 <- varImp2 <- rep(NA,length(ww))
-#   names(varImp1) <- names(varImp2) <- ww
-#   a1 <- .auc(obs,d1)
-#   for (v in ww) {
-#     for (i in 1:nsim) {
-#       pv[[2]][,v] <- dd[sample(nrow(dd)),v]
-#       d2 <- pred(pv)
-#       cr <- cor(d1,d2,use="complete.obs")
-#       if (cr < 0) cr <- 0
-#       vi[i] <- 1 - cr
-#       a2 <- .auc(obs,d2)
-#       a2 <- (a1-a2)*2
-#       if (a2 > 1) a2 <- 1
-#       else if (a2 < 0) a2 <- 0
-#       vj[i] <- a2
-#     }
-#     varImp1[v] <- round(mean(vi,na.rm=TRUE),4)
-#     varImp2[v] <- round(mean(vj,na.rm=TRUE),4)
-#     pv[[2]] <- dd
-#   }
-#   new('.varImportance',variables=ww,varImportance=data.frame(variables=ww,corTest=varImp1,AUCtest=varImp2))
-# }
-# #---------
 
 
 # for internal use in .workLoad
 # # pv is pred.par
 # vn: names of main predictor variables (without transformation)
 # frame: featureGenerator Function
-._varImp <- function(pv,pred,sp,nsim=5,.df,vn,frame) {
-  # if the datatype is different than sdmDataFrame, then it should be updated to support...
-  obs <- .df[,sp]
-  pv[[2]] <- frame(.df)
-  d1 <- pred(pv)
-  vi <- vj <- rep(NA,nsim)
-  varImp1 <- varImp2 <- rep(NA,length(vn))
-  names(varImp1) <- names(varImp2) <- vn
-  a1 <- .auc(obs,d1)
+._varImp <- function(pv,pred,sp,nsim=5,.df,vn,frame,distribution='binomial') {
+  .predict <- function(d) {
+    pv[[2]] <- frame(d)
+    pred(pv)
+  }
+  .permutationImportance(.df,vn,.df[,sp],.predict,nsim,distribution)
+}
+#------
+# Use the fitted response family even when numeric observations include 0 and 1.
+.permutationImportance <- function(.df,vn,obs,.predict,nsim,distribution) {
+  binary <- distribution %in% c('binomial','bernoulli','bernouli')
+  d1 <- .predict(.df)
+  vi <- rep(NA_real_,nsim)
+  varImp1 <- rep(NA_real_,length(vn))
+  names(varImp1) <- vn
+  if (binary) {
+    vj <- vi
+    varImp2 <- varImp1
+    a1 <- .auc(obs,d1)
+  }
   .df2 <- .df
-  
   for (v in vn) {
     for (i in 1:nsim) {
       .df2[,v] <- .df[sample(nrow(.df)),v]
-      pv[[2]] <- frame(.df2)
-      d2 <- pred(pv)
-      cr <- cor(d1,d2,use="complete.obs")
-      if (cr < 0) cr <- 0
+      d2 <- .predict(.df2)
+      if (length(d1) != nrow(.df) || length(d2) != length(d1)) stop('One prediction per row is required.')
+      ok <- is.finite(d1) & is.finite(d2)
+      cr <- NA_real_
+      if (sum(ok) > 1 && sd(d1[ok]) > 0 && sd(d2[ok]) > 0) cr <- cor(d1[ok],d2[ok])
+      if (!is.na(cr) && cr < 0) cr <- 0
       vi[i] <- 1 - cr
-      a2 <- .auc(obs,d2)
-      a2 <- (a1-a2)*2
-      if (a2 > 1) a2 <- 1
-      else if (a2 < 0) a2 <- 0
-      vj[i] <- a2
+      if (binary) {
+        a2 <- .auc(obs,d2)
+        a2 <- (a1-a2)*2
+        if (!is.na(a2)) a2 <- min(1,max(0,a2))
+        vj[i] <- a2
+      }
     }
-    varImp1[v] <- round(mean(vi,na.rm=TRUE),4)
-    varImp2[v] <- round(mean(vj,na.rm=TRUE),4)
+    if (any(is.finite(vi))) varImp1[v] <- round(mean(vi,na.rm=TRUE),4)
+    if (binary && any(is.finite(vj))) varImp2[v] <- round(mean(vj,na.rm=TRUE),4)
     .df2 <- .df
   }
-  new('.varImportance',variables=vn,varImportance=data.frame(variables=vn,corTest=varImp1,AUCtest=varImp2))
+  out <- data.frame(variables=vn,corTest=varImp1)
+  if (binary) out$AUCtest <- varImp2
+  vi <- new('.varImportance',variables=vn,varImportance=out)
+  attr(vi,'n.records') <- nrow(.df)
+  attr(vi,'nsim') <- nsim
+  vi
 }
 #------
 
 # This is for calculation of varImp based on ensemble approach!
-.varImpEns <- function(m,sp=NULL,nsim=5,setting,...) {
+.varImpEns <- function(m,sp=NULL,nsim=5,setting,wtest=NULL,...) {
   vn <- m@setting@featureFrame@predictors
-  
   if (is.null(sp)) sp <- m@setting@featureFrame@responses[1]
-  
-  if (missing(setting) || is.null(setting)) setting <- list(method='weighted',stat='auc')
-  
-  
-  dd <- as.data.frame(m@data,sp=sp,...)
+  distribution <- m@setting@distribution[[sp]]
+  offset <- .offsetName(m@setting@sdmFormula@formula)
+  vn <- setdiff(vn,offset)
+  binary <- distribution %in% c('binomial','bernoulli','bernouli')
+  if (missing(setting) || is.null(setting)) setting <- list(method='weighted')
+  if (is.null(setting$stat)) setting$stat <- if (binary) 'AUC' else 'RMSE'
+  if (!binary && tolower(setting$stat[1]) == 'auc') stop('AUC weights require a binomial response.')
+
+  # Resolve expression filters before deciding whether a test fold is shared.
+  selected <- .ensSetting(m,NULL,setting)
+  if (length(selected$method)!=1L) stop('Select a single ensemble method for importance.')
+  setting$id <- selected$id
+  setting$weight <- selected$weight
+  setting$expr <- NULL
+  if (!is.null(wtest) && wtest!='pooled') dd <- .ensembleFrame(m,sp,setting$id,wtest)
+  else dd <- as.data.frame(m@data,sp=sp,...)
   obs <- dd[,sp]
-  dd <- dd[,vn,drop=FALSE]
-  options(warn = -1)
-  d1 <- ensemble(m,dd,setting = setting)[,1]
-  
-  
-  vi <- vj <- rep(NA,nsim)
-  varImp1 <- varImp2 <- rep(NA,length(vn))
-  names(varImp1) <- names(varImp2) <- vn
-  a1 <- .auc(obs,d1)
-  dd2 <- dd
-  
-  for (v in vn) {
-    for (i in 1:nsim) {
-      dd2[,v] <- dd[sample(nrow(dd)),v]
-      d2 <- ensemble(m,dd2,setting = setting)[,1]
-      cr <- cor(d1,d2,use="complete.obs")
-      if (cr < 0) cr <- 0
-      vi[i] <- 1 - cr
-      a2 <- .auc(obs,d2)
-      a2 <- (a1-a2)*2
-      if (a2 > 1) a2 <- 1
-      else if (a2 < 0) a2 <- 0
-      vj[i] <- a2
-    }
-    varImp1[v] <- round(mean(vi,na.rm=TRUE),4)
-    varImp2[v] <- round(mean(vj,na.rm=TRUE),4)
-    dd2 <- dd
+  dd <- dd[,c(vn,offset),drop=FALSE]
+  .old <- options(warn=-1)
+  on.exit(options(.old),add=TRUE)
+  .predict <- function(d) {
+    z <- ensemble(m,d,setting=setting)
+    if (ncol(z)!=1L) stop('Select a single ensemble prediction for importance.')
+    z[,1]
   }
-  options(warn = 0)
-  new('.varImportance',variables=vn,varImportance=data.frame(variables=vn,corTest=varImp1,AUCtest=varImp2))
+  vi <- .permutationImportance(dd,vn,obs,.predict,nsim,distribution)
+  attr(vi,'partition') <- if (is.null(wtest)) 'pooled' else wtest
+  vi
 }
 #------
-# .getVarImpObject <- function(x,id,wtest) {
-#   # stat can be 1 (threshold-independent) OR 2 (threshold-dependent)
-#   mi <- x@run.info
-#   w <- which(mi$modelID == id)
-#   if (length(w) == 1) {
-#     if (missing(wtest) || is.null(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-#     else {
-#       wtest <- .pmatch(wtest,c('training','test.dep','test.indep'))[1]
-#       if (is.na(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-#     }
-#     
-#     sp <- as.character(mi$species)[w]
-#     mo <- as.character(mi$method)[w]
-#     i <- as.character(mi$modelID)[w]
-#     x@models[[sp]][[mo]][[i]]@varImportance[[wtest]]
-#   } 
-#   
-# }
-#--------
-.getVarImpObject <- function(x,id,wtest) {
-  # stat can be 1 (threshold-independent) OR 2 (threshold-dependent)
-  
-  mi <- x@run.info[x@run.info$modelID %in% id,]
-  
-  mi <- mi[mi$success,]
-  
-  #mi <- x@run.info
-  #w <- which(mi$modelID == id)
-  
-  if (missing(wtest) || is.null(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
+# Reuse the fitted model and its transformations for an explicit partition.
+.partitionImp <- function(x,i,sp,mo,model,run,label) {
+  split <- length(x@replicates[[sp]]) > 0L
+  if (label=='pooled') df <- as.data.frame(x@data,sp=sp)
   else {
-    wtest <- .pmatch(wtest,c('training','test.dep','test.indep'))[1]
-    if (is.na(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
+    df <- .ensembleFrame(x,sp,i,label)
+    if (label=='training' && split) {
+      rows <- getReplication(x,id=i,index=TRUE,test=FALSE)
+      df <- df[rows,,drop=FALSE]
+    }
   }
-  #------------
+  if (!nrow(df)) stop('No records available for ',label,'.')
+  if (!.sdmOptions$getOption('sdmLoaded')) .addMethods()
+  .loadLib(.methodPackages(mo))
+  # Legacy numeric GLMs may use a vector indexed by original training row.
+  # Align the offset with the same indices as the requested observations.
+  raw <- NULL
+  if (isTRUE(attr(model,'trainingOffset',exact=TRUE))) {
+    opts <- x@setting@modelSettings[[mo]]
+    j <- which(tolower(names(opts)) %in% c('fitsettings','fitsetting','fitset'))
+    if (length(j)==1L) opts <- opts[[j]]
+    raw <- opts[['offset']]
+    if (label=='test.dep') rows <- getReplication(x,id=i,index=TRUE,test=TRUE)
+    if (split && label %in% c('training','test.dep')) raw <- raw[rows]
+    if (label=='test.indep' || length(raw)!=nrow(df) || any(!is.finite(raw)))
+      stop('The training offset vector is unavailable for these records.')
+  }
+  w <- .generateWLP(x,df,w=i,parallelSetting=new('.parallelSetting'),trainingRows=!is.null(raw))
+  ff <- attr(model,'featureFrame',exact=TRUE)
+  localFrame <- !is.null(ff)
+  if (!localFrame) ff <- x@setting@featureFrame
+  d <- ff@featureGenerator(df)
+  p <- w$getPredictArgs(sp,mo,d,model)
+  if (localFrame) p <- .frameArgs(p,ff,c(sp,names(d)))
+  p[[1]] <- .modelObject(model)
+  if (identical(p[['type']],'link') && mo %in% c('glm','glmpoly','gam','glmnet','brt','mars'))
+    p$type <- 'response'
+  vn <- setdiff(ff@predictors,.offsetName(x@setting@sdmFormula@formula))
+  nsim <- if (split && 'test' %in% .getGroupNames(x@data,levels=TRUE)) 5 else 10
+  seed <- x@setting@seed
+  if (is.numeric(seed) && length(seed)) {
+    old <- get0('.Random.seed',envir=.GlobalEnv,inherits=FALSE)
+    on.exit(if (is.null(old)) rm(list='.Random.seed',envir=.GlobalEnv)
+            else assign('.Random.seed',old,envir=.GlobalEnv),add=TRUE)
+    .modelSeed(seed[1],sp,mo,if (split) run else 0L,label)
+  }
+  frame <- ff@featureGenerator
+  if (!is.null(raw)) frame <- function(x) {
+    z <- ff@featureGenerator(x)
+    z$.sdmOffset <- raw
+    z
+  }
+  vi <- ._varImp(p,pred=w$funs[[mo]],sp=sp,nsim=nsim,.df=df,vn=vn,
+                 frame=frame,distribution=x@setting@distribution[[sp]])
+  attr(vi,'partition') <- label
+  vi
+}
+#--------
+.getVarImpObject <- function(x,id,wtest=NULL) {
+  .checkRangerScores(x,id)
+  mi <- x@run.info
+  id <- unique(id)
+  .getOne <- function(i) {
+    j <- match(i,mi$modelID)
+    sp <- as.character(mi$species[j])
+    mo <- as.character(mi$method[j])
+    model <- x@models[[sp]][[mo]][[as.character(i)]]
+    scores <- model@varImportance
+    if (!length(scores)) return(NULL)
+    numericResponse <- x@setting@distribution[[sp]] %in% c('gaussian','poisson')
+    label <- wtest
+    if (is.null(label)) {
+      if ('pooled' %in% names(scores)) label <- 'pooled'
+      else label <- intersect(c('test.indep','test.dep','training'),names(scores))[1]
+    }
+    vi <- scores[[label]]
+    # With one training group and no split the two sets of rows coincide.
+    if (!is.null(wtest) && label %in% c('training','pooled') && !length(x@replicates[[sp]]) &&
+        !'test' %in% .getGroupNames(x@data,levels=TRUE)) {
+      if (is.null(vi)) vi <- if (label=='training') scores$pooled else scores$training
+      if (!is.null(vi)) {
+        attr(vi,'partition') <- label
+        if (numericResponse) vi@varImportance$AUCtest <- NULL
+        return(vi)
+      }
+    }
+    # Earlier binomial fits copied pooled scores under evaluation labels.
+    # Preserve the saved value by default, never trust those labels on request.
+    if (!is.null(wtest) && (is.null(vi) || (!numericResponse && label!='pooled')))
+      return(.partitionImp(x,i,sp,mo,model,mi$replicationID[j],label))
+    if (is.null(vi)) return(NULL)
+    if (is.null(attr(vi,'partition'))) attr(vi,'partition') <- if (numericResponse) label else 'legacy'
+    if (numericResponse) vi@varImportance$AUCtest <- NULL
+    vi
+  }
   if (length(id) == 1) {
-    w <- which(mi$modelID == id)
-    sp <- as.character(mi$species[w])
-    mo <- as.character(mi$method[w])
-    .id <- as.character(id)
-    return(x@models[[sp]][[mo]][[.id]]@varImportance[[wtest]])
+    return(.getOne(id))
   } else {
     o <- list()
-    for (i in id) {
-      w <- which(mi$modelID == i)
-      sp <- as.character(mi$species[w])
-      mo <- as.character(mi$method[w])
-      .id <- as.character(i)
-      o[[.id]] <- x@models[[sp]][[mo]][[.id]]@varImportance[[wtest]]
+    for (i in id) o[[as.character(i)]] <- .getOne(i)
+    if (!length(o)) return(NULL)
+
+    variables <- as.character(o[[1]]@varImportance$variables)
+    if (!all(vapply(o,function(x) !anyDuplicated(x@varImportance$variables) &&
+                    setequal(x@varImportance$variables,variables),logical(1))))
+      stop('All selected models must have the same predictor names.')
+
+    # Align predictors by name. Each interval uses only models with a finite score.
+    .summary <- function(metric) {
+      v <- matrix(NA_real_,nrow=length(o),ncol=length(variables))
+      for (i in seq_along(o)) {
+        z <- o[[i]]@varImportance
+        v[i,] <- z[[metric]][match(variables,z$variables)]
+      }
+      v[!is.finite(v)] <- NA_real_
+      n <- colSums(!is.na(v))
+      avg <- colMeans(v,na.rm=TRUE)
+      avg[n == 0] <- NA_real_
+      # Descriptive spread across fitted models, including correlated resamples.
+      bounds <- apply(v,2,function(z) {
+        z <- z[is.finite(z)]
+        if (length(z)<2L) return(c(NA_real_,NA_real_))
+        stats::quantile(z,c(.025,.975),names=FALSE,type=7)
+      })
+      out <- data.frame(variables=variables,value=avg,lower=bounds[1,],upper=bounds[2,],n=n)
+      names(out)[2] <- metric
+      rownames(out) <- variables
+      out
     }
-    
-    if (length(unique(sapply(o,function(x) length(x@variables)))) > 1) stop('The specified models (id) used different set of variables; in case of multiple id, select id for the models that used same predictors')
-    
-    .n <- length(o[[1]]@variables)
-    vi2 <- vi1 <- data.frame(matrix(ncol=.n,nrow=length(o)))
-    colnames(vi1) <- colnames(vi2) <- as.character(o[[1]]@varImportance[,1])
-    
-    for (i in 1:length(o)) {
-      vi1[i,] <- o[[i]]@varImportance$corTest
-      vi2[i,] <- o[[i]]@varImportance$AUCtest
-    }
-    
-    .m <- apply(vi1,2,mean,na.rm=TRUE)
-    .ci <- 1.96 * apply(vi1,2,sd,na.rm=TRUE) / sqrt(.n)
-    vi1 <- data.frame(variables=  colnames(vi1),corTest=.m,lower=.m - .ci,upper=.m + .ci)
-    
-    .m <- apply(vi2,2,mean,na.rm=TRUE)
-    .ci <- 1.96 * apply(vi2,2,sd,na.rm=TRUE) / sqrt(.n)
-    vi2 <- data.frame(variables=  colnames(vi2),AUCtest=.m,lower=.m - .ci,upper=.m + .ci)
-    o <- new('.varImportanceList',variables=as.character(vi1$variables),varImportanceList=o,
-              varImportanceMean=list(corTest=vi1,AUCtest=vi2))
-   return(o)
+    out <- list(corTest=.summary('corTest'))
+    if (all(vapply(o,function(x) 'AUCtest' %in% names(x@varImportance),logical(1))))
+      out$AUCtest <- .summary('AUCtest')
+    o <- new('.varImportanceList',variables=variables,varImportanceList=o,
+             varImportanceMean=out)
+    attr(o,'interval') <- '2.5% and 97.5% quantiles across models'
+    attr(o,'partition') <- unique(vapply(o@varImportanceList,attr,character(1),'partition'))
+    return(o)
   }
 }
 
@@ -201,8 +243,15 @@ if (!isGeneric("getVarImp")) {
 }  
 
 setMethod('getVarImp', signature(x='sdmModels'),
-          function(x, id, wtest,setting=NULL,...) {
+          function(x, id, wtest,setting=NULL,...,cache=TRUE,refresh=FALSE) {
             if (missing(setting)) setting <- NULL
+            if (missing(wtest)) wtest <- NULL
+            if (!is.null(wtest)) {
+              if (!is.character(wtest) || length(wtest)!=1L || is.na(wtest))
+                stop('Specify one partition for wtest.')
+              if (tolower(wtest)=='test') wtest <- 'test.indep'
+              wtest <- match.arg(tolower(wtest),c('pooled','training','test.dep','test.indep'))
+            }
             
             mi <- x@run.info[x@run.info$success,]
             
@@ -215,8 +264,6 @@ setMethod('getVarImp', signature(x='sdmModels'),
               else cat(paste0('\nThe values of relative variable importance are generated from ', length(id),' models... \n'))
               
               
-              if (missing(wtest)) wtest <- NULL
-              
               .getVarImpObject(x,id,wtest)
               
             } else {
@@ -227,6 +274,12 @@ setMethod('getVarImp', signature(x='sdmModels'),
                 
                 if (length(id) == 0) stop('No successfully fitted models is selected!')
                 
+                if (!is.null(setting$id)) {
+                  if (!is.numeric(setting$id)) stop('Use numeric model IDs in the ensemble setting.')
+                  if (anyDuplicated(setting$id)) stop('Duplicate model IDs in the ensemble setting.')
+                  id <- intersect(setting$id,id)
+                  if (!length(id)) stop('No successfully fitted models are selected by setting$id.')
+                }
                 sp <- as.character(unique(mi$species[mi$modelID %in% id]))
                 
                 if (length(sp) > 1) {
@@ -234,7 +287,18 @@ setMethod('getVarImp', signature(x='sdmModels'),
                   warning('More than one species are avaialble in the sdmModels object; the first species is considered (or use species="speciesName" in the function to select the certain species)...!')
                 }
                 
-                .varImpEns(x,sp=sp,nsim=5,setting = setting)
+                id <- id[id %in% mi$modelID[mi$species == sp]]
+                # Keep manual weights paired with their original IDs after selection.
+                if (!is.null(setting$id) && !is.null(setting$weight) && length(id)<length(setting$id)) {
+                  if (length(setting$weight)!=length(setting$id)) stop('Provide one weight per selected model ID.')
+                  if (is.null(names(setting$weight))) setting$weight <- setting$weight[match(id,setting$id)]
+                  else setting$weight <- setting$weight[as.character(id)]
+                }
+                setting$id <- id
+                key <- if (is.null(setting$expr))
+                  list(type='importance',id=as.numeric(id),species=sp,
+                       setting=.diagnosticSetting(setting,id),wtest=wtest,nsim=5)
+                .diagnostic(x,key,.varImpEns(x,sp=sp,nsim=5,setting=setting,wtest=wtest),cache,refresh)
               } else {
                 if (!any(id %in% mi$modelID)) stop('No successfully fitted models corresspond to the specified modelIDs (id)!')
                 
@@ -253,8 +317,6 @@ setMethod('getVarImp', signature(x='sdmModels'),
                 if (length(unique(mi$method)) > 1) {
                   warning('Consider that the specified modelIDs in id are related to several methods!')
                 }
-                if (missing(wtest)) wtest <- NULL
-                
                 .getVarImpObject(x,id,wtest)
                 
               }

@@ -1,6 +1,7 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  March. 2016
-# Version 1.0
+# Date (last update):  Dec. 2026
+# Version 1.1
 # Licence GPL v3
 
 #-------------
@@ -21,12 +22,12 @@
       if (!file.copy('maxent.jar',jar)) stop('maxent.jar file should be copied in the right place in the package dismo; check the help page of maxent in dismo package!')
       else {
         .sdmOptions$addOption('maxJar',file.exists(jar))
-        .detachPackage(c('dismo','rJava'))
-        if (!.require('dismo') & !.require('rJava')) stop('package dismo OR rJava does not exist or could not be loaded!')
+        if (!.require('dismo') || !.require('rJava')) stop('package dismo OR rJava does not exist or could not be loaded!')
       }
     } else stop(paste('maxent.jar does not exist in the working directory or in ', paste(system.file(package="dismo"), "/java/", sep=''),'...!',sep=''))
   }
-  options(java.parameters = "-Xmx1g" )
+  old <- options(java.parameters="-Xmx1g")
+  on.exit(options(old),add=TRUE)
   #--------
   if (!missing(feat) && is.vector(feat)) {
     w <- which(substr(feat,1,1) == '-')

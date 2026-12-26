@@ -10,19 +10,21 @@
 \title{sdm model prediction}
 
 \description{
-Make a raster or matrix object (depending on input dataset) with predictions from one or several fitted models in \code{sdmModels} object.
+Make a raster or data frame with predictions from one or several fitted models in an \code{sdmModels} object.
 }
 \usage{
 \S4method{predict}{sdmModels}(object, newdata, filename = "", id = NULL, species = NULL
           ,method = NULL, replication = NULL, run = NULL, mean = FALSE,
-          overwrite = TRUE, parallelSetting, ...)
+          overwrite = FALSE, parallelSetting = NULL, err = FALSE, ...,
+          batchSize = NULL, memoryLimit = NULL, report = FALSE,
+          parallelSettings = NULL, ncore = NULL, nc = NULL)
 }
 
 
 \arguments{
   \item{object}{sdmModels object}
   \item{newdata}{SpatRaster object, or data.frame}
-  \item{filename}{character, output filename, if missing, a name starting with sdm_prediction will be generated}
+  \item{filename}{character, an optional output filename for a raster or CSV file}
   \item{id}{numeric (optional), specifies which model(s) should be used if the object contains several models; with NULL all models are considered}
   \item{species}{character (optional), specifies which species should be used if the object contains models for multiple species; with NULL all species are used}
   \item{method}{character, names of fitted models, e.g., glm, brt, etc.}
@@ -31,8 +33,14 @@ Make a raster or matrix object (depending on input dataset) with predictions fro
   \item{run}{numeric (optional), works if replication with multiple runs are used}
   \item{mean}{logical, works if replication with multiple runs are used to fit the models, and specifies whether a mean should be calculated over all predictions of a replication method (e.g., bootstrapping) for each modelling method.}
   
-  \item{overwrite}{logical, whether the filename should be overwriten if it does exist}
-  \item{parallelSetting}{default is NULL, a list, contains setting items for parallel processing. The items in parallel setting include: ncore, method, type, hosts, doParallel, fork, and strategy. See details for more information.}
+  \item{overwrite}{logical, whether an existing output file may be replaced}
+  \item{parallelSetting}{an optional named list controlling worker count, strategy and backend. See Details.}
+  \item{parallelSettings}{Alternative spelling of \code{parallelSetting}.}
+  \item{ncore, nc}{Optional worker count, equivalent to \code{parallelSetting=list(ncore=...)}. Supply only one of these four parallel arguments.}
+  \item{err}{logical, whether to display details of unsuccessful predictions}
+  \item{batchSize}{Optional positive whole number. Maximum number of complete cells per raster prediction batch, or rows per table batch. Use \code{Inf} to omit this extra limit. See Details before splitting user-defined methods.}
+  \item{memoryLimit}{Optional positive number of MiB for estimated additional raster working memory on this host. Lower system and \code{terra} limits still apply.}
+  \item{report}{Logical. Print the initial batch plan and any later reductions in raster read size.}
   \item{...}{ additional arguments, as for \code{\link[terra]{writeRaster}}}
   }
 \details{
@@ -43,28 +51,28 @@ The predictions can be generated for some of the models in the \code{sdmModels} 
 For each prediction, a name is assigned which is an abbreviation representing the names of species, method, replication method, and run (replication ID). If the output is a SpatRaster object, \code{\link[terra]{metags}} function can be used to get full names of raster layers.
 
 
-For parallel processing, a list of items can be passed to \code{parallelSetting}, including:
+Raster prediction reads the required layers in row blocks. Each cell missing a required value remains missing in every layer, including entire missing blocks and rasters. If a model fails in a block, prediction is repeated without that model so that earlier and later cells use the same set of models. If every model fails the call stops.
 
-\code{ncore}: defines the number of cores (it can also be specified outside of this list
+Supply \code{batchSize}, \code{memoryLimit} and \code{report} by their full names. With \code{batchSize=NULL}, simple numeric raster predictions with untransformed linear features and the built-in glm, gam, rf, ranger, rpart, cart or brt methods normally target 100,000 complete cells per call. When splitting data across a parallel cluster, the default target is multiplied by the number of workers. An explicit \code{batchSize} is for the whole batch before splitting. Reads can be smaller because of grid geometry, missing cells, memory or \code{terra} blocks. A single wide row may need several prediction calls.
 
-\code{method}: character (default: "parallel"), defines the parallelising engine. Currently, three options are available including 'parallel', 'foreach', and 'future'.
+Other methods, transformed or partition-specific features and external parallel backends retain the previous raster block target by default. Some user methods depend on all rows seen in a call, for example when computing ranks or centring on new data. Do not request smaller batches unless the method can predict rows independently. If a smaller memory budget would change the default blocks for an unverified method, the call stops and asks for an explicit choice. Tables are predicted together unless \code{batchSize} is set. Batching a table reduces temporary feature data but the complete result must still fit in memory.
 
-\code{doParallel}: optional, definition to register for a backend for parallel processing (needed when method='foreach'). It should be provided as an R expression like the following example:
+The raster planner estimates the room for dense blocks, feature and model calculations, output storage and concurrent workers. It considers host counters, visible Linux memory limits, \code{terra} settings and, for larger rasters where available, the R vector heap limit. The optional \pkg{ps} package supplies system counters on supported platforms. Unknown host limits use a conservative allowance. Memory estimates cannot enforce a process limit or account for all allocations in external methods or remote workers. For long runs the planner periodically checks available memory and may reduce later reads. A raster can be predicted in small batches even when its output fits in memory. An unnamed output written to a temporary file defaults to double precision unless you set the datatype. Nested write options supplied via \code{wopt} take precedence over the same settings passed directly.
 
-expression(registerDoParallel(parallelSetting@cl))
+For a file output, use a local filename such as \code{"predictions.tif"}. The raster is written in a temporary directory beside the destination and replaces an existing output only after prediction and writing succeed. The destination must differ from the input rasters. Allow enough disk space for the new raster while an old result is retained. Without a filename, \code{terra} may use temporary storage for large outputs. Use e.g. \code{wopt=list(datatype="FLT8S")} for double precision on disk.
 
-The above example is based on the function available in the doParallel package. Other packages can also be used to provide and register backend technologies (e.g., doMC)
+Prediction runs sequentially by default. Use \code{parallelSetting=list(ncore=2, strategy="data", fork=FALSE)} to distribute rows or raster cells across separate R workers. The alternative \code{strategy="model"} distributes models. The default \code{"auto"} uses model groups when the package creates a fork cluster with at least as many models as workers, and data groups otherwise.
 
-\code{cluster}: optional, in case a cluster is created and available (e.g., using cl <- parallel::makeCluster(2)), the cluster object can be introduced here to be used as the parallel processing engine, otherwise, it is handled by the sdm package.
+When the default parallel engine uses a stable cluster for several blocks of a supported simple raster projection, the selected prediction workload is retained temporarily on each worker. Small selected disk-backed fits can be kept for repeated batches. Use \code{parallelSetting=list(cluster=cl, cache=64)} to request at most 64 MiB of estimated fit sizes per worker. Available memory and an explicit raster allowance can lower this estimate. A value of zero disables this cache. Shared readable files can still be used. If a selected file is inaccessible to a worker, the controller sends a portable fit within this allowance or warns and predicts locally. A dispatch failure also warns and retries locally for the remainder of the call. Set \code{strict=TRUE} in the list to stop instead. These preflight checks apply to stable clusters. Registered backends need access to model files. With previously saved binary ranger fits verify stored evaluations before using ensemble weights. See \code{\link{read.sdm}}.
 
-\code{hosts}: optional, to use remote machines/clusters in the parallel processing, a character vector with the addresses (names or IPs) of the accessible (on the network) remote clusters can be provided here to be registered and used in parallel processing (still under development so it may not work appropriately!)
+The default engine is \code{"parallel"}. Use \code{parallelSetting=list(cluster=cl)} to reuse workers. The caller retains responsibility for stopping the cluster. Workers started by this function are stopped on success or error. See \code{\link{sdmSetting}} for details on \code{hosts}, \code{fork}, registered foreach backends and future plans.
 
-\code{fork}: logical, available for non-windows operating systems and specifies whether a fork solution should be used for the parallelisation. Default is TRUE for non-windows OS and FALSE for windows.
-
-\code{strategy}: character (default: 'auto'), specifies the parallelisation strategy that can be either 'data' (split data across multiple parallel cores) or 'model' (predict for different models in parallel). If 'auto' is selected, it is decided by the function depending on the size of dataset and number of models.
-
-
-NOTE: Only use parallelSetting when you deal with a big dataset or large number of models otherwise, it makes the procedure slower rather than faster if the procedure is quick without parallelising!
+For a complete example of fitting and mapping with the same workers,
+load \pkg{sdm} and run
+\code{source(system.file("examples", "distributed.R", package="sdm", mustWork=TRUE))}.
+Then call \code{sdmWorkerExample()} to compare two local workers with a serial run,
+or \code{sdmWorkerExample(cl)} with a prepared PSOCK cluster on multiple hosts.
+The example leaves a supplied cluster running.
 
 }
 
@@ -118,7 +126,7 @@ plot(p2)
 
 # for parallel processing, check number of cores in your machine using detectCores() function in parallel package.
 # use less cores than the total available in your machine.
-p3 <- predict(object = m, newdata = preds, filename = 'preds.tif', parallelSetting = list(ncore = 2))
+p3 <- predict(object = m, newdata = preds, filename = 'preds_parallel.tif', parallelSetting = list(ncore = 2))
 
 }
 }

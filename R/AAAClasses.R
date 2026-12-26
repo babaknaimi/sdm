@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  August 2025
-# Version 7.2
+# Date (last update):  Dec. 2026
+# Version 7.11
 # Licence GPL v3
 
 
@@ -647,7 +647,7 @@ setRefClass('.sdmMethodsContainer',
                       }
                       
                     }
-                    if (!is.null(x@fitParams$formula)) .self$MethodDefinitions[i,5] <- x@fitParams$formula
+                    if (is.character(x@fitParams$formula)) .self$MethodDefinitions[i,5] <- x@fitParams$formula
                     if ('.temp' %in% x@packages) {
                       .self$userFunctions <- .movEnv(x@.temp.env,.self$userFunctions)
                       #e <- .self$userFunctions
@@ -858,12 +858,41 @@ setClass("sdmModels",
            setting='.sdmCorSetting',
            run.info='data.frame',
            replicates='list',
-           models='list'
-         )
+           models='list',
+           modelCache='environment'
+         ),
+         # Do not let the S4 prototype share a writable cache across fits.
+         prototype=prototype(modelCache=emptyenv())
 )
 
 #-------
 
+# A reference class can serialize its entire definition and cached methods.
+# Send only its declared fields. Keep callbacks, formulas and their bindings
+# together, so shared references survive transport to the worker.
+.packWorkload <- function(w) {
+  type <- class(w)
+  if (!isS4(w) || length(type)!=1L || !identical(attr(type,'package'),'sdm') ||
+      !type %in% c('.workload','.workloadPredict') ||
+      length(setdiff(names(attributes(w)),c('.xData','class')))) return(w)
+  tryCatch({
+    fields <- names(getRefClass(type,where=asNamespace('sdm'))$fields())
+    # Leave additional user bindings and unfamiliar layouts intact.
+    extra <- setdiff(ls(w,all.names=TRUE),c(fields,paste0('.->',fields),'.self','.refClassDef'))
+    for (k in extra) {
+      if (bindingIsActive(k,as.environment(w)) || !inherits(w[[k]],'refMethodDef')) return(w)
+    }
+    values <- lapply(fields,function(k) w[[k]])
+    names(values) <- fields
+    structure(list(type=type,values=values),class='.sdmPackedWorkload')
+  },error=function(e) w)
+}
+#---------
+.unpackWorkload <- function(w) {
+  if (!inherits(w,'.sdmPackedWorkload')) return(w)
+  do.call(new,c(list(Class=w$type),w$values),quote=TRUE)
+}
+#---------
 setRefClass(".workload",
             fields=list(
               data='sdmdata',
@@ -901,7 +930,7 @@ setRefClass(".workload",
                   
                   .self$sdmVariables[[sp]] <- new('.sdmVariables',response=sp,variables=list(numeric=nf,factors=nFact),distribution=.self$setting@distribution[[sp]],features.numeric=.excludeVector(colnames(.self$train[[sp]]$sdmDataFrame),c(sp,nFact)),features.factor=nFact,
                                                   number.of.records=if (is.null(.self$test)) nrow(.self$train[[sp]]$sdmDataFrame) else c(train=nrow(.self$train[[sp]]$sdmDataFrame),test=nrow(.self$test[[sp]]$sdmDataFrame)),
-                                                  n.presence=if (.self$setting@distribution[[sp]] == 'binomial') length(which(.self$train[[sp]]$sdmDataFrame[,1] == 0)) else NULL,varInfo=list(numeric=.self$frame@numeric,categorical=.self$frame@categorical))
+                                                  n.presence=if (.self$setting@distribution[[sp]] == 'binomial') sum(.self$train[[sp]]$sdmDataFrame[,sp] == 1,na.rm=TRUE) else NULL,varInfo=list(numeric=.self$frame@numeric,categorical=.self$frame@categorical))
                   .self$sdmVariables[[sp]]
                 }
               },
@@ -1041,8 +1070,6 @@ setRefClass(".workload",
                     if (data) {
                       ###
                     } #else 'sdmRaster'
-                  } else if (n[[i]] %in% names(.self$params)) {
-                    n[[i]] <- do.call(.self$params[[n[[i]]]],generateParams(.CharVector2List(names(formals(.self$params[[n[[i]]]]))),sp)) 
                   }
                 }
                 n
@@ -1067,6 +1094,15 @@ setRefClass(".workload",
                 
                 #for (nn in n) o[[nn]] <- .self$generateParams(pa[[nn]],sp,data=FALSE)
                 o <- .self$generateParams(pa[n],sp,data=FALSE)
+                # The generated additive formula only needs names in the data.
+                # Keeping the fit group's environment here would also save the
+                # workload and other fits in every model's terms and call.
+                if (mo %in% c('glm','rf','ranger','rpart','cart','brt') &&
+                    identical(pa[['formula']],'standard.formula')) {
+                  vars <- names(.self$train[[sp]]$sdmDataFrame)
+                  if (!any(vars=='.') && identical(vars,make.names(vars,unique=TRUE)))
+                    environment(o$formula) <- asNamespace('stats')
+                }
                 #o[[n[ww]]] <- pa[[ww]]
                 o <- c(o,.self$arguments$overriden_settings$fit[[mo]][[sp]])
                 o
@@ -1254,6 +1290,7 @@ setRefClass(".workloadPredict",
             fields=list(
               obj='list', # list of models (@models) from sdmModels
               featFrame='.featureFrame',
+              distribution='character',
               params='list',
               arguments='list',
               dataObject.names='character',
@@ -1263,21 +1300,14 @@ setRefClass(".workloadPredict",
               parallelSetting='.parallelSettingORnull'
             ),
             methods=list(
+              prepareFrame=function(x) {
+                # Transform once per block when all models share one frame.
+                if (any(.self$runTasks$splitFrame)) x
+                else .self$featFrame@featureGenerator(x)
+              },
               predictMID=function(IDs,.frame) {
-                options(warn=-1)
-                IDs <- which(.self$runTasks$modelID %in% IDs)
-                m <- lapply(IDs,function(i) {
-                  p <- .self$getPredictArgs(.self$runTasks$species[i],.self$runTasks$method[i],.frame)
-                  p[[1]] <- .self$obj[[.self$runTasks$species[i]]][[.self$runTasks$method[i]]][[.self$runTasks$mIDChar[i]]]@object
-                  
-                  p[[2]] <- .frame
-                  
-                  m <- try(.self$funs[[.self$runTasks$method[i]]](p),silent=TRUE)
-                  if (!inherits(m,'try-error')) as.numeric(m)
-                  else m
-                })
-                options(warn=0)
-                m
+                i <- which(.self$runTasks$modelID %in% IDs)
+                lapply(i,function(j) .self$predictOne(j,.frame))
               },
               getSdmVariables=function(sp=NULL,nFact=NULL,nf=NULL) {
                 # need to be revised (in predict, we need featureFrame, so it needs to be adjusted!)
@@ -1285,25 +1315,34 @@ setRefClass(".workloadPredict",
                   nFact <- names(.self$featFrame@categorical)
                 }
                 
-                if (missing(nf) || is.null(nFact)) {
+                if (missing(nf) || is.null(nf)) {
                   nf <- .self$featFrame@numeric$names
                 }
                 
-                new('.sdmVariables',response=sp,variables=list(numeric=nf,factors=nFact),distribution="binomial",features.numeric=nf,features.factor=nFact,
+                new('.sdmVariables',response=sp,variables=list(numeric=nf,factors=nFact),distribution=.self$distribution[[sp]],features.numeric=nf,features.factor=nFact,
                     number.of.records=0,
                     n.presence=0,varInfo=list(numeric=.self$featFrame@numeric,categorical=.self$featFrame@categorical))
                 
               },
               predictID=function(i,.frame) {
-                options(warn=-1)
-                i <- which(.self$runTasks$modelID == i)
-                p <- .self$getPredictArgs(.self$runTasks$species[i],.self$runTasks$method[i],.frame)
-                p[[1]] <- .self$obj[[.self$runTasks$species[i]]][[.self$runTasks$method[i]]][[.self$runTasks$mIDChar[i]]]@object
-                
+                .self$predictOne(which(.self$runTasks$modelID == i),.frame)
+              },
+              predictOne=function(i,.frame) {
+                .old <- options(warn=-1)
+                on.exit(options(.old),add=TRUE)
+                sp <- .self$runTasks$species[i]
+                mo <- .self$runTasks$method[i]
+                model <- .self$obj[[sp]][[mo]][[.self$runTasks$mIDChar[i]]]
+                ff <- attr(model,'featureFrame',exact=TRUE)
+                if (any(.self$runTasks$splitFrame)) {
+                  if (is.null(ff)) .frame <- .self$featFrame@featureGenerator(.frame)
+                  else .frame <- ff@featureGenerator(.frame)
+                }
+                p <- .self$getPredictArgs(sp,mo,.frame,model)
+                if (!is.null(ff)) p <- .frameArgs(p,ff,c(sp,names(.frame)))
+                p[[1]] <- .modelObject(model)
                 p[[2]] <- .frame
-                
-                m <- try(.self$funs[[.self$runTasks$method[i]]](p),silent=TRUE)
-                options(warn=0)
+                m <- try(.self$funs[[mo]](p),silent=TRUE)
                 if (!inherits(m,'try-error')) as.numeric(m)
                 else m
               },
@@ -1316,42 +1355,40 @@ setRefClass(".workloadPredict",
                   .getFormula(c(sp,colnames(.self$generateParams('sdmDataFrame',sp,.frame))),env=parent.frame(2))
                 } else if (n == 'sdmVariables') {
                   getSdmVariables(sp)
-                } else if (n[[i]] == 'sdmX') {
+                } else if (n == 'sdmX') {
                   .frame[,colnames(.frame) != sp,drop=FALSE]
-                } else if (n[[i]] == 'sdmY') {
+                } else if (n == 'sdmY') {
                   .frame[,colnames(.frame) == sp]
-                } else if (n[[i]] == 'sdmX.norm') {
+                } else if (n == 'sdmX.norm') {
                   
                   .normalize(.frame[,colnames(.frame) != sp,drop=FALSE],frame=.self$featFrame@numeric)
                   
-                } else if (n[[i]] == 'sdmDataFrame.norm') {
+                } else if (n == 'sdmDataFrame.norm') {
                   .normalize(.frame,except=sp,frame=.self$featFrame@numeric)
                   
-                }  else if (n[[i]] == 'sdmDataFrame.scaled') {
+                }  else if (n == 'sdmDataFrame.scaled') {
                   .normalize(.frame,except=sp,frame=.self$featFrame@numeric,scale=TRUE)
-                } else if (n[[i]] == 'sdmMatrix') {
+                } else if (n == 'sdmMatrix') {
                   .f <- .self$generateParams('standard.formula',sp,.frame)
                   model.matrix(.f,.frame)[,-1]
                   
-                } else if (n[[i]] == 'sdmMatrix.norm') {
+                } else if (n == 'sdmMatrix.norm') {
                   .f <- .self$generateParams('standard.formula',sp,.frame)
                   model.matrix(.f,.self$generateParams('sdmDataFrame.norm',sp,.frame))[,-1]
                   
-                } else if (n[[i]] == 'sdmMatrix.scaled') {
+                } else if (n == 'sdmMatrix.scaled') {
                   .f <- .self$generateParams('standard.formula',sp,.frame)
                   model.matrix(.f,.self$generateParams('sdmDataFrame.scaled',sp,.frame))[,-1]
                   
-                } else if (n[[i]] == 'sdmdata') {
+                } else if (n == 'sdmdata') {
                   .self$obj@data
-                } else if (n %in% names(.self$params)) {
-                  do.call(.self$params[[n]],generateParams(.CharVector2List(names(formals(.self$params[[n]]))),sp)) 
                 }
               },
               getReseved.names=function() {
                 c('sdmDataFrame','sdmX','sdmY','sdmRaster','sdmVariables','standard.formula','gam.mgcv.furmula','sdmMatrix.scaled',
                   'sdmMatrix.norm','sdmDataFrame.scaled','sdmDataFrame.norm')
               },
-              getPredictArgs=function(sp,mo,.frame=NULL) {
+              getPredictArgs=function(sp,mo,.frame=NULL,model=NULL) {
                 # return a list in which the first element is reserved for 'model'
                 # and the second element is reserved for data e.g., 'newdata'
                 # these two elements will be updated before putting in the predict function
@@ -1362,7 +1399,7 @@ setRefClass(".workloadPredict",
                 o[[n[ww]]] <- 'model'
                 n <- n[-ww]
                 pa<- pa[-ww]
-                ww <- which(names(pa) %in% .self$dataObject.names)
+                ww <- which(names(pa) %in% .self$arguments[[mo]]$data)
                 if (length(ww) == 0) stop('data object required by the predict function is not recognised!')
                 o[[n[ww]]] <- pa[[ww]]
                 n <- n[-ww]
@@ -1372,8 +1409,10 @@ setRefClass(".workloadPredict",
                   for (nn in n) o[[nn]] <- .self$generateParams(pa[[nn]],sp,.frame)
                 }
                 
-                o <- c(o,.self$arguments[[mo]]$settings)
-                o
+                # Each replicate may have been fitted with its own prediction settings.
+                settings <- attr(model,'predictSettings',exact=TRUE)
+                if (is.null(settings)) settings <- .self$arguments[[mo]]$settings
+                c(o,settings)
               },
               setRules=function() {
                 # check if any rule is defined as a function for each method,
@@ -1400,30 +1439,30 @@ setRefClass(".workloadP",
             ),
             methods=list(
               predictMID=function(IDs) {
-                options(warn=-1)
+                .old <- options(warn=-1)
+                on.exit(options(.old),add=TRUE)
                 IDs <- which(.self$runTasks$modelID %in% IDs)
                 m <- lapply(IDs,function(i) {
                   p <- .self$getPredictArgs(.self$runTasks$species[i],.self$runTasks$method[i])
-                  p[[1]] <- .self$obj[[.self$runTasks$species[i]]][[.self$runTasks$method[i]]][[.self$runTasks$mIDChar[i]]]@object
+                  p[[1]] <- .modelObject(.self$obj[[.self$runTasks$species[i]]][[.self$runTasks$method[i]]][[.self$runTasks$mIDChar[i]]])
                   
                   p[[2]] <- .self$modelFrame
                   
                   m <- try(.self$funs[[.self$runTasks$method[i]]](p),silent=TRUE)
                   m
                 })
-                options(warn=0)
                 m
               },
               predictID=function(i) {
-                options(warn=-1)
+                .old <- options(warn=-1)
+                on.exit(options(.old),add=TRUE)
                 i <- which(.self$runTasks$modelID == i)
                 p <- .self$getPredictArgs(.self$runTasks$species[i],.self$runTasks$method[i])
-                p[[1]] <- .self$obj[[.self$runTasks$species[i]]][[.self$runTasks$method[i]]][[.self$runTasks$mIDChar[i]]]@object
+                p[[1]] <- .modelObject(.self$obj[[.self$runTasks$species[i]]][[.self$runTasks$method[i]]][[.self$runTasks$mIDChar[i]]])
                 
                 p[[2]] <- .self$modelFrame
                 
                 m <- try(.self$funs[[.self$runTasks$method[i]]](p),silent=TRUE)
-                options(warn=0)
                 m
               },
               getFeatures=function(sp) {
@@ -1446,8 +1485,6 @@ setRefClass(".workloadP",
                 } else if (n == 'sdmRaster') {
                   #####
                   
-                } else if (n %in% names(.self$params)) {
-                  do.call(.self$params[[n]],generateParams(.CharVector2List(names(formals(.self$params[[n]]))),sp)) 
                 }
               },
               getReseved.names=function() {

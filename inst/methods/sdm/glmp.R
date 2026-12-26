@@ -1,20 +1,20 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  Dec. 2020
-# Version 1.0
+# Date (last update):  Dec. 2026
+# Version 1.2
 # Licence GPL v3
 
 #-------------
 methodInfo <-list(name=c('glmpoly','glmpolynomial','glmp'),
                   packages='stats',
-                  modelTypes = c('pa','pb','ab','n'),
+                  modelTypes = c('pa','pb','ab','gaussian','n'),
                   fitParams = list(v='sdmVariables',data='sdmDataFrame'),
                   fitSettings = list(family=binomial(link='logit'),degree=3,weights=NULL,model=FALSE),
                   fitFunction = function(v,data,degree=3,...) {
-                    .f <- .getFormula.glmPoly(n=c(v@response,v@variables$numeric),nFact = v@variables$nFact,degree=degree)
+                    .f <- .smoothFormula(v,data,.getFormula.glmPoly,degree=degree)
                     glm(formula = .f, data = data,...)
                   },
                   settingRules = function(x='sdmVariables',f='fitSettings') {
-                    if (x@distribution %in% c('poisson','multinomial')) {
+                    if (x@distribution %in% c('poisson','gaussian','multinomial')) {
                       f[['family']] <- x@distribution
                     }
                     list(fitSettings=f)

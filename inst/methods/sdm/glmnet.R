@@ -1,24 +1,27 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  March. 2016
-# last update: August 2025
-# Version 1.4
+# last update: Dec. 2026
+# Version 1.7
 # Licence GPL v3
 
 #-------------
 methodInfo <- list(name=c('glmnet','GLMNET','glmelastic','glmlasso'),
                    packages='glmnet',
-                   modelTypes = c('pa','pb','ab','n'),
+                   modelTypes = c('pa','pb','ab','gaussian','n'),
                    fitParams = list(formula='standard.formula',data='sdmDataFrame',v='sdmVariables'),
                    fitSettings = list(family='binomial',alpha=1),
                    fitFunction = function(formula,data,family,v,...) {
-                     x <- .getData.sdmMatrix(formula,data,normalize=TRUE,frame=v@varInfo$numeric)
+                     design <- .fitMatrix(formula,data)
+                     x <- design$x
                      y <- .getData.sdmY(formula,data)
-                     if (family == 'binomial') m <- cv.glmnet(x,y,family="binomial",type.measure = 'auc')
-                     else m <- cv.glmnet(x,y,family=family)
-                     glmnet(x=x,y=y,family=family,lambda=m$lambda.1se,...)
+                     if (family == 'binomial') m <- glmnet::cv.glmnet(x,y,family="binomial",type.measure = 'auc')
+                     else m <- glmnet::cv.glmnet(x,y,family=family)
+                     fit <- glmnet::glmnet(x=x,y=y,family=family,lambda=m$lambda.1se,...)
+                     attr(fit,'sdmScale') <- design$frame
+                     fit
                    },
                    settingRules = function(x='sdmVariables',f='fitSettings') {
-                     if (x@distribution %in% c('poisson','multinomial')) {
+                     if (x@distribution %in% c('poisson','gaussian','multinomial')) {
                        f[['family']] <- x@distribution
                      }
                      list(fitSettings=f)
@@ -27,7 +30,7 @@ methodInfo <- list(name=c('glmnet','GLMNET','glmelastic','glmlasso'),
                    predictParams=list(object='model',formula='standard.formula',newx='sdmDataFrame',v='sdmVariables'),
                    predictSettings=list(type='response'),
                    predictFunction=function(object,formula,newx,type,v,...) {
-                     newx <- .getData.sdmMatrix(formula,newx,normalize=TRUE,frame=v@varInfo$numeric)
+                     newx <- .predictMatrix(object,formula,newx,frame=v@varInfo$numeric)
                      predict(object,newx,type=type,...)[,1]
                    },
                    #------ metadata (optional):

@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  Feb. 2024
-# Version 2.4
+# Date (last update):  Dec. 2026
+# Version 2.12
 # Licence GPL v3
 
 .newFormulaFunction <- function(cls,name,args,setFrame=NULL,getFeature=NULL) {
@@ -32,23 +32,14 @@
                                                               k=20
                                                             ))),
                                          name=c('hinge','h','H','Hinge','hing','Hing'),
-                                         args=c('x','k'),
+                                         args=c('x','k','clamp'),
                                          setFrame = function(x,param) {
                                            x@thresholds <- seq(param$min,param$max,length=x@k)
                                            x@feature.name <- c(paste0(x@x,'_hi_',x@thresholds[-length(x@thresholds)]),paste0(x@x,'_hd_',x@thresholds[-1]))
                                            x
                                          },
                                          getFeature = function(x,.var) {
-                                           k <- x@thresholds
-                                           h1 <- as.data.frame(lapply(k[-length(k)],function(th,x,...) {
-                                             .hinge(.var,th)
-                                           },x=.var))
-                                           #----
-                                           h2 <- as.data.frame(lapply(k[-1],function(th,x,...) {
-                                             .invhinge(x,th)
-                                           },x=.var))
-                                           
-                                           d <- cbind(h1,h2)
+                                           d <- .getHinge(.var,x@thresholds,clamp=isTRUE(x@term$clamp))
                                            colnames(d) <- x@feature.name
                                            d
                                          }))
@@ -262,11 +253,11 @@
 #------
 
 # remove coords term from formula!
-.rmCoordsInFormula <- function(f) {
+.rmCoordsInFormula <- function(f,namesOnly=FALSE) {
   
   sf <- .split.formula(f)
   lhs <- rhs <- NULL
-  if (length(sf) > 2) stop('in the right hand side of the formula, the `~` can only be in m(...)')
+  if (length(sf) > 2) stop('Nested formulas are unsupported. Use one ~ and add predictor terms with +.')
   
   if (length(sf) == 1) rhs <- sf[[1]]
   else {
@@ -278,6 +269,11 @@
   else rhsi <- .split.formula(rhs,'+')
   #-----
   temp <- unlist(lapply(rhsi,function(x) as.character(x)[[1]] %in% c('coords','coord','coordinates','coordinate','xy','geom','coods','crds','crd','cords','cord')))
+  if (namesOnly) {
+    if (!any(temp)) return(NULL)
+    if (sum(temp) != 1) stop('Specify a single pair of coordinate columns.')
+    return(.exCoords(rhsi[[which(temp)]])@xy)
+  }
   if (any(temp)) {
     #.nxy <- as.character(.split.formula(rhsi[[which(temp)]][[2]],'+'))
     if (is.null(lhs)) as.formula(paste('~',paste(rhsi[-which(temp)],collapse = '+')))
@@ -310,7 +306,7 @@
     
     nf <- .excludeVector(nf,nFact)
     
-    nt <- nf[.where(.is.Date,data[,nf])]
+    nt <- nf[.where(.is.Date,data[,nf,drop=FALSE])]
     
     if (length(nt) > 0 && all(is.na(nt))) nt <- NULL
     
@@ -318,17 +314,20 @@
   }
   
   if (!is.null(nf)) {
-    df<- data[,nf,drop=FALSE]
-    df <- data.frame(names=nf,min=round(apply(df,2,min,na.rm=TRUE),5),
-                     max=round(apply(df,2,max,na.rm=TRUE),5),
-                     mean=round(apply(df,2,mean,na.rm=TRUE),5),
-                     sd=round(apply(df,2,sd,na.rm=TRUE),5),
-                     type=apply(df,2,function(x) {
-                       x <- x[!is.na(x)]
-                       if (all((x - round(x,0)) == 0)) "integer" 
-                       else "numeric"
-                     }),
-                     unique_count=apply(df,2,function(x) length(unique(x))))
+    x <- data[,nf,drop=FALSE]
+    if (is.matrix(x)) x <- as.data.frame(x)
+    # Summarise each numeric column without making a matrix copy of the table.
+    type <- function(v) {
+      v <- v[!is.na(v)]
+      if (all((v - round(v,0)) == 0)) "integer" else "numeric"
+    }
+    df <- data.frame(names=nf,min=vapply(x,min,numeric(1),na.rm=TRUE),
+                     max=vapply(x,max,numeric(1),na.rm=TRUE),
+                     mean=vapply(x,mean,numeric(1),na.rm=TRUE),
+                     sd=vapply(x,sd,numeric(1),na.rm=TRUE),
+                     type=vapply(x,type,character(1)),
+                     unique_count=vapply(x,function(v) length(unique(v)),integer(1)))
+
   }
   
   if (!is.null(nFact)) {
@@ -350,212 +349,57 @@
 #------
 
 
-#################---- detect the terms in the nested formula (model) inside the main formula:
-# .nested_terms <- function(x) {
-#   .nm <- new('.nestedModel',term=x)
-#   #--------
-#   a <- c('formula','method','setting','output')
-#   s <- list()
-#   n <- names(x[-1])
-#   if (length(n) > 0) {
-#     for (i in seq_along(n)) {
-#       if (n[i] != '') {
-#         .w <- .pmatch(tolower(n[i]),a)
-#         if (!is.na(.w)) n[i] <- .w
-#       }
-#     }
-#   } else n <- rep('',length(x[-1]))
-#   
-#   if (length(n[n != '']) > 0 && !all(n[n != ''] %in% a)) stop('some arguments in the formula:model (m) function is unknown!')
-#   if (length(x) > 5) stop('the arguments in the formula:model (m) function are not match!')
-#   for (i in 1:length(n)) {
-#     if (n[i] != '') s[[n[i]]] <- x[[i+1]]
-#     else s[[a[i]]] <- x[[i+1]]
-#   }
-#   x <- s[['formula']]
-#   
-#   if (length(x) > 1) {
-#     if (x[[1]] == '~') {
-#       if (length(x) == 3) {
-#         x <- .fixFormula(x)
-#         l <- .split.formula(x[[3]],'+')
-#         if (length(.split.formula(x[[2]],'+')) > 1) stop('nested formula in the rhs, cannot be multi-response!')
-#         .nm@response <- as.character(x[[2]])
-#       } else l <- .split.formula(x[[2]],'+')
-#     } else l <- .split.formula(x,'+')
-#   } else l <- list(x)
-#   #----------
-#   
-#   .nm@terms <- lapply(l,.term)
-#   x <- s[['method']]
-#   if (!is.null(x)) {
-#     w <- unlist(.sdmMethods$getMethodNames(alt = TRUE))
-#     names(w) <- NULL
-#     
-#     if (length(x) > 1) {
-#       if (x[[1]] == 'c') {
-#         x <- tolower(as.character(x[-1]))
-#         if (!all(x %in% w)) {
-#           if (!any(x %in% w)) .nm@method <- NULL
-#           else .nm@method <- x[x %in% w]
-#         } else .nm@method <- x
-#       }
-#     } else {
-#       x <- tolower(as.character(x))
-#       if (!x %in% w) .nm@method <- NULL
-#       else .nm@method <- x
-#     }
-#   }
-#   
-#   #----
-#   x <- s[['setting']]
-#   if (!is.null(x)) {
-#     if (length(x) > 1) {
-#       if (x[[1]] == 'c') x[1] <- call('list')
-#       
-#       .nm@setting <- eval(x)
-#     }
-#   }
-#   #-------
-#   
-#   x <- s[['output']]
-#   if (!is.null(x)) {
-#     if (length(x) == 1) {
-#       
-#       x <- tolower(as.character(x))
-#       x <- .pmatch(x,c('prediction','residual'))
-#       if (!is.na(x)) .nm@output <- x
-#     } else .nm@output <- 'prediction'
-#   } else .nm@output <- 'prediction'
-#   #-------
-#   .nm
-# }
-#----
-.nested_terms <- function(x) {
-  .nm <- new('.nestedModel',term=x)
-  #--------
-  a <- c('formula','method','setting','output')
-  s <- list()
-  n <- names(x[-1])
-  if (length(n) > 0) {
-    for (i in seq_along(n)) {
-      if (n[i] != '') {
-        .w <- .pmatch(tolower(n[i]),a)
-        if (!is.na(.w)) n[i] <- .w
-      }
-    }
-  } else n <- rep('',length(x[-1]))
-  
-  if (length(n[n != '']) > 0 && !all(n[n != ''] %in% a)) stop('some arguments in the formula:model (m) function is unknown!')
-  if (length(x) > 5) stop('the arguments in the formula:model (m) function are not match!')
-  for (i in 1:length(n)) {
-    if (n[i] != '') s[[n[i]]] <- x[[i+1]]
-    else s[[a[i]]] <- x[[i+1]]
+# Check calls before collecting their variables or evaluating any arguments.
+# A model inside the formula has no fitted feature generator.
+.checkFormulaCalls <- function(x,inside=FALSE) {
+  if (!is.call(x)) return(invisible(NULL))
+  op <- x[[1]]
+  if (is.call(op)) {
+    if (!inside || !as.character(op[[1]]) %in% c('::',':::'))
+      stop('Use a simple function name or put a row-wise expression inside I().')
+    op <- op[[3]]
   }
-  x <- s[['formula']]
-  
-  if (length(x) > 1) {
-    if (x[[1]] == '~') {
-      if (length(x) == 3) {
-        x <- .fixFormula(x)
-        l <- all.vars(x[[3]])
-        #l <- .split.formula(x[[3]],'+')
-        if (length(.split.formula(x[[2]],'+')) > 1) stop('nested formula in the rhs, cannot be multi-response!')
-        .nm@response <- as.character(x[[2]])
-      } else l <- all.vars(x[[2]])
-    } else l <- all.vars(x)
-  } else l <- list(x)
-  #----------
-  
-  .nm@predictors <- l
-  x <- s[['method']]
-  if (!is.null(x)) {
-    w <- unlist(.sdmMethods$getMethodNames(alt = TRUE))
-    names(w) <- NULL
-    
-    if (length(x) > 1) {
-      if (x[[1]] == 'c') {
-        x <- tolower(as.character(x[-1]))
-        if (!all(x %in% w)) {
-          if (!any(x %in% w)) .nm@method <- NULL
-          else .nm@method <- x[x %in% w]
-        } else .nm@method <- x
-      }
-    } else {
-      x <- tolower(as.character(x))
-      if (!x %in% w) .nm@method <- NULL
-      else .nm@method <- x
-    }
+  fun <- as.character(op)
+  if (fun %in% c('m','M','mo','model','mod','MODEL','Model'))
+    stop('Nested models such as m(z ~ a) are unsupported. Fit a separate model or specify predictor terms directly.')
+  if (fun %in% c('auto','Auto'))
+    stop('Automatic feature selection with auto() is unsupported. Specify the predictor terms explicitly.')
+  if (fun == '~') stop('Nested formulas are unsupported. Use one ~ and add predictor terms with +.')
+  if (inside && fun %in% c('scale','poly','hinge','threshold','pca','prcomp','princomp','offset',
+                            'quad','q','Q','cubic','int','interaction','product'))
+    stop('Use ',fun,'() as a separate formula term. I() is for row-wise expressions.')
+  if (fun %in% c('mean','median','sd','var','sum','min','max','range','quantile','rank','cumsum','cumprod') &&
+      length(all.vars(x)))
+    stop(fun,'() depends on other records. Use a fixed training value or a row-wise transformation.')
+  for (i in seq_along(x)[-1]) {
+    if (!is.call(x[[i]])) next
+    arg <- x[[i]]
+    # select(~a+b) uses a one-sided formula to name a group of predictors.
+    if (is.call(arg) && identical(arg[[1]],quote(`~`)) && length(arg)==2L &&
+        fun %in% c('select','se','sel','SEL','SELECT','SE')) arg <- arg[[2]]
+    if (is.call(arg)) .checkFormulaCalls(arg,inside=TRUE)
   }
-  
-  #----
-  x <- s[['setting']]
-  if (!is.null(x)) {
-    if (length(x) > 1) {
-      if (x[[1]] == 'c') x[1] <- call('list')
-      
-      .nm@setting <- eval(x)
-    }
-  }
-  #-------
-  
-  x <- s[['output']]
-  if (!is.null(x)) {
-    if (length(x) == 1) {
-      
-      x <- tolower(as.character(x))
-      x <- .pmatch(x,c('prediction','residual'))
-      if (!is.na(x)) .nm@output <- x
-    } else .nm@output <- 'prediction'
-  } else .nm@output <- 'prediction'
-  #-------
-  .nm
+  invisible(NULL)
 }
 #----------
-#----------
+# Store scale in the matched call. Older .pcaSetting objects have no scale slot.
 .exPCA <- function(x) {
-  a <- c('formula','n')
-  #-----
-  s <- list()
-  if (length(x) == 1) {
-    .pc <- new('.pcaSetting',vars='.',n=3,term=x)
-  } else {
-    .n <- names(x)
-    if (length(.n) > 0) {
-      for (i in seq_along(.n)) {
-        if (.n[i] != '') {
-          .w <- .pmatch(tolower(.n[i]),a)
-          if (!is.na(.w)) .n[i] <- .w
-        }
-      }
-    } else .n <- rep('',length(x))
-    
-    if (length(.n[.n != '']) > 0 && !all(.n[.n != ''] %in% a)) stop('some arguments in pca function is unknown!')
-    
-    if (length(x) > 3) stop('the arguments in the pca function are not match!')
-    
-    for (i in 2:length(.n)) {
-      if (.n[i] != '') s[[.n[i]]] <- x[[i]]
-      else s[[a[i-1]]] <- x[[i]]
-    }
-    
-    if (length(s[['formula']]) > 1) {
-      if (s[['formula']][[1]] != '+') stop('something in `pca` is wrong; pca(var1+var2+var3,n=3); pca(.,n="90%"); pca(.,n="auto"); pca(.,n=3)')
-      else {
-        l <- .split.formula(s[['formula']],'+')
-        if (any(unlist(lapply(l,function(x) {length(x) > 1})))) stop('something wrong with pca; example: pca(var1+var2+var3,n=3); pca(.,n="90%"); pca(.,n="auto"); pca(.,n=3)')
-      }
-    } else l <- list(s[['formula']])
-    
-    .pc <- new('.pcaSetting',term=x)
-    
-    if (!is.null(s[['n']])) .pc@n <- s[['n']]
-    else .pc@n <- 3
-    
-    if (any(as.character(l) %in% c("NULL","."))) .pc@vars <- '.'
-    else .pc@vars <- as.character(l)
-  }
-  .pc
+  if (length(names(x))) names(x) <- tolower(names(x))
+  term <- match.call(function(formula,n,scale) NULL,x)
+  if (is.null(term$formula)) stop('Supply predictor names or . in pca(), for example pca(.,n=2).')
+  vars <- .split.formula(term$formula,'+')
+  if (!all(vapply(vars,is.name,logical(1))) ||
+      (is.call(term$formula) && !identical(term$formula[[1]],as.name('+'))))
+    stop('Use predictor names separated by + in pca(), for example pca(a+b,n=1).')
+  vars <- as.character(vars)
+  if (anyDuplicated(vars) || ('.' %in% vars && length(vars)>1L))
+    stop('Supply distinct predictors or . in pca().')
+  if ('scale' %in% names(term) &&
+      (!is.logical(term$scale) || length(term$scale)!=1L || is.na(term$scale)))
+    stop('Use scale=TRUE or scale=FALSE in pca().')
+  n <- term$n
+  if (is.null(n)) n <- 3
+  new('.pcaSetting',vars=vars,n=n,term=term)
 }
 #--------
 .exScale <- function(x) {
@@ -642,13 +486,15 @@
 
 #--------- detect the class of the term in the formula
 .term <- function(x) {
+  if (is.call(x)) {
+    .checkFormulaCalls(x)
+    if (length(x)==1) stop('Supply a predictor or expression in ',as.character(x[[1]]),'().')
+  }
   if (length(x) == 1) {
     if (x == '.') return(new('.all.vars',names=as.character(x)))
     else return(new('.var',name=as.character(x)))
   } else if (length(x) > 1) {
-    if (as.character(x[[1]]) %in% c('m','M','mo','model','mod','MODEL','Model')) {
-      .nested_terms(x)
-    } else if (as.character(x[[1]]) %in% c('select','se','sel','SEL','SELECT','SE')) {
+    if (as.character(x[[1]]) %in% c('select','se','sel','SEL','SELECT','SE')) {
       .select.terms(x)
     } else if (as.character(x[[1]]) %in% c('coords','coord','coordinates','coordinate','xy','geom','coods','crds','crd','cords','cord') || any(!is.na(pmatch(c("co"),tolower(as.character(x[[1]])))))) {
       .exCoords(x)
@@ -658,7 +504,7 @@
       .exTime(x)
     } else if (as.character(x[[1]]) %in% c('info','Info','inf','INFO')) {
       .exInfo(x)
-    } else if (as.character(x[[1]]) %in% c('*',':','product','p','P','Product','prod','Prod','pro','Pro')) {
+    } else if (as.character(x[[1]]) %in% c('*',':','product','p','P','Product','prod','Prod','pr','pro','Pro')) {
       .exProduct(x)
     } else if (as.character(x[[1]]) %in% c('scale','SCALE','sc')) {
       .exScale(x)
@@ -703,7 +549,14 @@
 
 #---------
 .exFunc <- function(x) {
+  term <- x
   xx <- as.character(x[[1]])
+  if (xx=='I') {
+    if (length(x)!=2L || !is.call(x[[2]]))
+      stop('Supply one expression in I(), such as I(a^2). Use bare predictor names directly.')
+  } else if (any(vapply(as.list(x)[-1],is.call,logical(1)))) {
+    stop('Use a predictor name in ',xx,'() or put a row-wise calculation inside I(), such as I(log(a+1)).')
+  }
   mn <- .sdmFormulaFuncs$funcNames
   names(mn) <- mn
   if (xx %in% mn) xx <- names(mn)[mn == xx]
@@ -717,6 +570,14 @@
     ss <- .sdmFormulaFuncs$getFuncs(xx)
     a <- ss[[xx]]@args
     cls <- new(ss[[xx]]@cls[[2]])
+    # Store clamp in the formula call so old .hinge objects need no new slot.
+    if (xx == 'hinge' && ('clamp' %in% names(x) || length(x) > 3)) {
+      term <- match.call(function(x,k,clamp) NULL,x)
+      if (!is.logical(term$clamp) || length(term$clamp) != 1 || is.na(term$clamp))
+        stop('clamp in hinge should be TRUE or FALSE')
+      x <- term
+      x$clamp <- NULL
+    }
     n <- names(x)
     n <- n[2:length(n)]
     
@@ -746,24 +607,20 @@
     } else stop(paste(as.character(x[[1]]),'is not a known function!'))
   }
   
-  cls@term <- x
+  cls@term <- term
   cls
 }
 #--------
 .exProduct <- function(x) {
   cls <- new('.product')
   if (as.character(x[[1]]) %in% c('*',':')) {
-    cls@x <- unique(as.character(.split.formula(x,as.character(x[[1]]))))
-  } else {
-    if (length(x) == 2) {
-      xx <- x[[2]]
-      cls@x <- unique(as.character(.split.formula(xx,as.character(xx[[1]]))))
-    } else {
-      xx <- c()
-      for (i in 2:length(x)) xx <- c(xx,as.character(x[[i]]))
-      cls@x <- unique(xx)
-    }
-  }
+    terms <- .split.formula(x,as.character(x[[1]]))
+  } else if (length(x)==2 && is.call(x[[2]]) && as.character(x[[2]][[1]]) %in% c('+','*',':')) {
+    terms <- .split.formula(x[[2]],as.character(x[[2]][[1]]))
+  } else terms <- as.list(x)[-1]
+  if (!all(vapply(terms,is.name,logical(1))))
+    stop('Products require predictor names. Use I(a * log(b)) for a transformed product.')
+  cls@x <- unique(as.character(terms))
   
   cls@term <- x
   cls
@@ -819,11 +676,59 @@
 
 ########
 
+# Keep exposure as a required data column, but never fit a slope for it.
+.offsetName <- function(f) {
+  if (is.null(f) || !'offset' %in% all.names(f,functions=TRUE)) return(NULL)
+  if (!any(grepl('offset[[:space:]]*[(]',deparse(f)))) return(NULL)
+  terms <- .split.formula(f[[length(f)]],'+')
+  if (is.call(f[[length(f)]]) && identical(f[[length(f)]][[1]],quote(offset))) terms <- list(f[[length(f)]])
+  w <- which(vapply(terms,function(x) is.call(x) && identical(x[[1]],quote(offset)),logical(1)))
+  msg <- 'Use a single additive offset(log(effort)) with a named positive effort column.'
+  if (length(w) != 1L || length(terms[[w]]) != 2L) stop(msg)
+  x <- terms[[w]][[2]]
+  if (!is.call(x) || !identical(x[[1]],quote(log)) || length(x)!=2L || !is.name(x[[2]])) stop(msg)
+  name <- as.character(x[[2]])
+  if (any(vapply(terms[-w],function(z) name %in% all.vars(z) || 'offset' %in% all.names(z),logical(1))))
+    stop('The effort column may occur only in the offset term.')
+  name
+}
+#-----
+.offsetFrame <- function(frame,name) {
+  force(frame)
+  force(name)
+  function(x) {
+    v <- x[[name]]
+    if (!is.numeric(v) || any(!is.na(v) & (!is.finite(v) | v <= 0)))
+      stop('The effort column must contain positive finite numbers.')
+    z <- frame(x)
+    if (!name %in% names(z) || !identical(v,z[[name]]))
+      stop('Keep the effort column untransformed outside offset(log(effort)).')
+    z
+  }
+}
+#-----
 # .exFormula extract terms in formula and detect what each term is. it may be a model.term (including a
-# variable, a function, a nested model, etc.) or a data.term (including coordinates, select function, group, etc.)
-.exFormula <- function(f,data,detect=TRUE) {
+# variable, a function, etc.) or a data.term (including coordinates, select function, group, etc.)
+.exFormula <- function(f,data,detect=TRUE,species=NULL) {
   
   f <- .fixFormula(f)
+  original <- f
+  effort <- .offsetName(f)
+  if (!is.null(effort)) {
+    if (!effort %in% names(data) || !is.numeric(data[[effort]]) ||
+        any(!is.na(data[[effort]]) & (!is.finite(data[[effort]]) | data[[effort]] <= 0)))
+      stop('Supply a positive numeric effort column for offset(log(effort)).')
+    replaceOffset <- function(x) {
+      if (!is.call(x)) return(x)
+      if (identical(x[[1]],quote(offset))) return(as.name(effort))
+      if (identical(x[[1]],as.name('+'))) {
+        x[[2]] <- replaceOffset(x[[2]])
+        x[[3]] <- replaceOffset(x[[3]])
+      }
+      x
+    }
+    f[[length(f)]] <- replaceOffset(f[[length(f)]])
+  }
   v <- colnames(data)
   
   nFact <- nf <- ng <- ni <- nt <- nxy <- nsp <- NULL
@@ -832,7 +737,8 @@
   
   if ('.' %in% n) {
     n <- n[-which(n == '.')]
-    nall <- unique(c(v,n))
+    # A dot in a fitted setting must not select other response columns.
+    nall <- unique(c(v[!v %in% species],n))
   }
   
   nFact <- v[.where(is.factor,data)]
@@ -846,8 +752,8 @@
   
   sf <- .split.formula(f)
   lhs <- rhs <- NULL
-  if (length(sf) > 2) stop('in the right hand side of the formula, the `~` can only be in m(...)')
-  f <- new('sdmFormula',formula=f)
+  if (length(sf) > 2) stop('Nested formulas are unsupported. Use one ~ and add predictor terms with +.')
+  f <- new('sdmFormula',formula=original)
   if (length(sf) == 1) rhs <- sf[[1]]
   else {
     lhs <- sf[[1]]
@@ -926,7 +832,7 @@
     }
   }
   #----
-  wt <- which(.fc %in% c('.var','.nestedModel',func.cls))
+  wt <- which(.fc %in% c('.var',func.cls))
   if (length(wt) > 0) f@model.terms <- temp[wt]
   wt <- which(.fc %in% c('.coord.vars','.grouping','.Info','.time','.scaleSetting','.selectFrame','.pcaSetting'))
   

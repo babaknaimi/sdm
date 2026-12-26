@@ -1,131 +1,126 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  August 2025
-# Version 1.1
+# Date (last update):  Dec. 2026
+# Version 1.2
 # Licence GPL v3
 
 #-------------
 .maxlike <- function(formula,data,link='logit',starts,hessian=TRUE,fixed,normalize=TRUE,v=NULL,...) {
-  # adopted based on the function maxlike in the maxlike package by Richard Chandler and Andy Royle
-  
-  if (!is.null(v) && inherits(v,'.sdmVariables')) {
-    .fr <- v@varInfo$numeric
-  } else .fr <- NULL
-  
+  # Based on maxlike by Richard Chandler and Andy Royle.
   link <- .pmatch(link,c("logit","cloglog"))[1]
   if (is.na(link)) stop("link function should be either 'logit' or 'cloglog'")
-  varnames <- all.vars(formula)
   call <- match.call()
-  
-  nsp <- deparse(formula[[2]])
-  if (normalize) data <- .normalize(data,except=nsp,frame=.fr)
-  w <- data[,nsp] == 1
-  X <- data[w,]
-  Z <- data[-w,]
-  
-  npts <- nrow(X)
-  X <- model.frame(formula,X,na.action = 'na.omit')
-  X <- model.matrix(formula, X)
-  
-  Z <- model.frame(formula,Z,na.action = 'na.omit')
-  Z <- model.matrix(formula, Z)
-  
-  
-  npars <- ncol(X)
-  parnames <- colnames(X)
-  
-  if (missing(starts) || length(starts) != length(npars)) {
-    starts <- rep(0, npars)
-    names(starts) <- parnames
-  } else names(starts) <- parnames
-  
-  if (identical(link, "logit")) {
-    nll <- function(pars) {
-      psix <- plogis(drop(X %*% pars))
-      psiz <- sum(plogis(drop(Z %*% pars)))
-      -1 * sum(log(psix/psiz))
-    }
-  } else if (identical(link, "cloglog")) {
-    nll <- function(pars) {
-      psix <- 1 - exp(-exp(drop(X %*% pars)))
-      psiz <- sum(1 - exp(-exp(drop(Z %*% pars))))
-      -1 * sum(log(psix/psiz))
-    }
-  } else stop("link function should be either 'logit' or 'cloglog'")
-  
-  is.fixed <- rep(FALSE, npars)
-  
+  # The standard sdm formula refers to the supplied columns. Keeping its calling
+  # environment would serialize every intermediate object from the modelling run.
+  if (inherits(v,'.sdmVariables')) environment(formula) <- asNamespace('stats')
+  call$formula <- formula
+
+  # Use one design for both groups, including the same indicators and column order.
+  d <- model.frame(formula,data,na.action='na.omit')
+  y <- stats::model.response(d)
+  if (!all(y %in% 0:1) || !any(y==1) || !any(y==0))
+    stop('Maxlike requires presences (1) and sampled background records (0).')
+  terms <- attr(d,'terms')
+  m <- model.matrix(terms,d)
+  npars <- ncol(m)
+  parnames <- colnames(m)
+  if (!any(attr(m,'assign')!=0)) stop('Maxlike requires at least one predictor.')
+
+  # Save the scale of these training draws, including repeated bootstrap rows.
+  frame <- NULL
+  if (normalize) {
+    center <- colMeans(m)
+    center[attr(m,'assign')==0] <- 0
+    divisor <- apply(m,2,sd)
+    divisor[!is.finite(divisor) | divisor==0] <- 1
+    frame <- list(center=center,divisor=divisor)
+    m <- .scaleMatrix(m,frame)
+  }
+  X <- m[y==1,,drop=FALSE]
+  Z <- m[y==0,,drop=FALSE]
+
+  if (missing(starts)) starts <- numeric(npars)
+  if (!is.numeric(starts) || !is.null(dim(starts)) || length(starts)!=npars || any(!is.finite(starts)))
+    stop('starts must contain one finite value per coefficient.')
+  names(starts) <- parnames
+  not.fixed <- rep(TRUE,npars)
   if (!missing(fixed)) {
-    if (length(fixed) != length(starts))
-      stop("fixed should be a vector with the same length as the number of parameters to be estimated")
-    if (sum(is.double(fixed)) < 1) 
-      stop("fixed must contain at least one real value")
-    is.fixed <- !is.na(fixed)
-    if (sum(!is.fixed) < 1) 
-      stop("you cannot fix all parameters in the model")
-    npars <- sum(!is.fixed)
-    nll.fix <- function(p) {
-      p[is.fixed] <- fixed[is.fixed]
-      do.call("nll", list(pars = p))
-    }
-    fm <- optim(starts, nll.fix, hessian = hessian, ...)
-    fm$par[is.fixed] <- fixed[is.fixed]
-  } else {
-    fm <- optim(starts, nll, hessian = hessian, ...)
+    if (!is.numeric(fixed) || !is.null(dim(fixed)) || length(fixed)!=npars || any(is.infinite(fixed) | is.nan(fixed)))
+      stop('fixed must contain one finite value or NA per coefficient.')
+    not.fixed <- is.na(fixed)
+    if (!any(not.fixed)) stop('you cannot fix all parameters in the model')
+    starts[!not.fixed] <- fixed[!not.fixed]
   }
-  not.fixed <- !is.fixed
-  par <- fm$par
+  # The reference sum uses the supplied background sample, not the presence rows.
+  # Work in log probabilities to keep very small fitted probabilities usable.
+  if (link=='logit') logpsi <- function(eta) plogis(eta,log.p=TRUE)
+  else logpsi <- function(eta) {
+    u <- exp(eta)
+    ifelse(u==0,eta,log(-expm1(-u)))
+  }
+  nll <- function(p) {
+    pars <- starts
+    pars[not.fixed] <- p
+    x <- logpsi(drop(X %*% pars))
+    z <- logpsi(drop(Z %*% pars))
+    a <- max(z)
+    length(x)*(a+log(sum(exp(z-a)))) - sum(x)
+  }
+
+  # With zero iterations Nelder-Mead evaluates the starting point but may
+  # return unspecified parameters. Keep that point and its curvature together.
+  evaluate.only <- isTRUE(list(...)$control$maxit==0)
+  fm <- optim(starts[not.fixed],nll,hessian=hessian && !evaluate.only,...)
+  if (evaluate.only) {
+    fm$par <- starts[not.fixed]
+    if (hessian) fm$hessian <- stats::optimHess(fm$par,nll)
+  }
+  par <- starts
+  par[not.fixed] <- fm$par
+  fm$par <- par
+  vc <- matrix(0,npars,npars,dimnames=list(parnames,parnames))
+  vc[not.fixed,not.fixed] <- NA_real_
   if (hessian) {
-    vcTry <- try(solve(fm$hessian[not.fixed, not.fixed]),silent=TRUE)
-    if (identical(class(vcTry), "matrix")) {
-      vc <- matrix(0, length(par), length(par))
-      vc[not.fixed, not.fixed] <- vcTry
-      se <- sqrt(diag(vc))
-    }
-    else {
-      vc <- matrix(NA, npars, npars)
-      se <- rep(NA, npars)
+    h <- fm$hessian
+    # Retain the full coefficient order. Curvature is defined only for free terms.
+    fm$hessian <- matrix(NA_real_,npars,npars,dimnames=list(parnames,parnames))
+    fm$hessian[not.fixed,not.fixed] <- h
+    if (!evaluate.only && fm$convergence==0 && all(is.finite(h)) && rcond(h)>.Machine$double.eps) {
+      cov <- try(chol2inv(chol(h)),silent=TRUE)
+      if (is.matrix(cov) && all(is.finite(cov))) vc[not.fixed,not.fixed] <- cov
     }
   }
-  else {
-    vc <- matrix(NA, npars, npars)
-    se <- rep(NA, npars)
-  }
-  dimnames(vc) <- list(parnames, parnames)
-  aic <- 2 * fm$value + 2 * npars
-  new('.maxlikeModel',fit=list(Est = cbind(Est = par, SE = se), vcov = vc, 
-                               AIC = aic, call = call, optim = fm, not.fixed = not.fixed, link = link,normalize=normalize))
-  
+  se <- sqrt(diag(vc))
+  aic <- 2 * fm$value + 2 * sum(not.fixed)
+  new('.maxlikeModel',fit=list(Est=cbind(Est=par,SE=se),vcov=vc,AIC=aic,call=call,optim=fm,
+                                not.fixed=not.fixed,link=link,normalize=normalize,frame=frame,
+                                terms=stats::delete.response(terms),levels=lapply(d[vapply(d,is.factor,logical(1))],levels),
+                                n.presence=nrow(X),n.background=nrow(Z)))
 }
 
-
-# adopted based on the function predict.maxlikeFit in the maxlike package by Richard Chandler and Andy Royle
-setMethod('predict', signature(object='.maxlikeModel'), 
-          function(object, newdata,v=NULL,...) {
-            if (missing(newdata)) stop('mewdata is missing...')
-            e <- object@fit$Est[, "Est"]
-            
-            
-            if (!is.null(v) && inherits(v,'.sdmVariables')) {
-              .fr <- v@varInfo$numeric
-            } else .fr <- NULL
-            
-            
-            link <- object@fit$link
-            npix <- nrow(newdata)
-            formula <- .getRhsFromFormula(object@fit$call$formula)
-            varnames <- all.vars(formula)
-            if (!all(varnames %in% colnames(newdata))) stop("at least 1 covariate in the formula is not in rasters.")
-            if (object@fit$normalize) newdata <- .normalize(newdata[,varnames],frame=.fr)
-            Z <- model.frame(formula, newdata, na.action = "na.pass")
-            Z.terms <- attr(Z, "terms")
-            Z <- model.matrix(Z.terms, Z)
-            
-            eta <- drop(Z %*% e)
-            if (identical(link, "logit")) 
-              eta <- plogis(eta)
-            else if (identical(link, "cloglog")) 
-              eta <- 1 - exp(-exp(eta))
+#-------------
+setMethod('predict', signature(object='.maxlikeModel'),
+          function(object,newdata,v=NULL,...) {
+            if (missing(newdata)) stop('newdata is missing...')
+            fit <- object@fit
+            if (is.null(fit$terms)) {
+              # Previously saved models used the shared numeric frame.
+              formula <- .getRhsFromFormula(fit$call$formula)
+              vars <- all.vars(formula)
+              if (!all(vars %in% names(newdata))) stop('At least one covariate is missing from newdata.')
+              if (fit$normalize) {
+                frame <- if (inherits(v,'.sdmVariables')) v@varInfo$numeric else NULL
+                newdata <- .normalize(newdata[,vars,drop=FALSE],frame=frame)
+              }
+              d <- model.frame(formula,newdata,na.action='na.pass')
+              Z <- model.matrix(attr(d,'terms'),d)
+            } else {
+              d <- model.frame(fit$terms,newdata,na.action='na.pass',xlev=fit$levels)
+              Z <- model.matrix(fit$terms,d)
+              if (fit$normalize) Z <- .scaleMatrix(Z,fit$frame)
+            }
+            eta <- drop(Z %*% fit$Est[,'Est'])
+            if (fit$link=='logit') plogis(eta)
+            else if (fit$link=='cloglog') -expm1(-exp(eta))
             else stop("link function should be either 'logit' or 'cloglog'")
-            eta
           }
 )

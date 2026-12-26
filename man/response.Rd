@@ -20,25 +20,53 @@ getResponseCurve(x, id,...)
 }
 
 \arguments{
-  \item{x}{a \code{sdmModels} object, in the function response, it can be a \code{.responseCurve} object which is the output of the \code{getResponse} function }
-  \item{id}{numeric vector, specifies the modelIDs corresponding to the models in the sdmModels object for which the response curves should be generated}
+  \item{x}{A fitted \code{sdmModels} object. For \code{rcurve}, this can also be the result of \code{getResponseCurve}.}
+  \item{id}{a numeric vector of model IDs or \code{"ensemble"} for a single ensemble of at least two fitted models}
   \item{n}{a character vector with the name of variables for which the response curve should be generated}
   \item{mean}{logical, specifies whether a mean should be calculated over responses to a variable when multiple models are specified in the id argument}
-  \item{fun}{character or function (default: "mean"), specifies what function should be used to calculate the value of the variables over the presence locations (except the variable of interest)}
-  \item{confidence}{logical, specifies whether a confidence interval should be added to the curve when the mean response curve is calculated based on multiple models}
-  \item{gg}{logical, specifies whether the plot should be generated using the ggplot2 package (if the package is installed)}
-  \item{...}{additional arguments passed to plot function}
+  \item{fun}{character or function (default: "mean"), summarises each numeric predictor held fixed while another predictor varies}
+  \item{confidence}{Logical. Show pointwise spread across the selected models when plotting the mean. See Details.}
+  \item{gg}{Logical. Use \pkg{ggplot2} when installed. Set \code{gg=FALSE} for base R graphics.}
+  \item{...}{Additional plot arguments for \code{rcurve}. On fitted models,
+  both functions accept \code{cache=TRUE} and \code{refresh=FALSE}.}
   }
 \details{
-\code{getResponseCurve} calculates the responses for the models that are specified in \code{id} argument, and puts the results in a \code{.responseCurve} object. This object can be used as an input in the \code{plot} function, or \code{rcurve} function.
+Repeated calls with matching settings reuse the numerical values. Set
+\code{refresh=TRUE} to replace the saved result, or \code{cache=FALSE}
+to bypass the cache. See \code{\link{modelCache}}.
 
-If you just need the response curve graphs (plots), you can put a \code{sdmModels} object directly in the \code{rcurve} function, and do not need to first use \code{getResponseCurve} function.
+For binomial models, the reference values come from presence locations. For count and continuous models, each other predictor is held at its summary over the training group of the \code{sdmdata} object. Replicates use the same reference row. A factor is held at its most frequent level. The effort column in \code{offset(log(effort))} is held at its training mean and has no separate curve.
 
-In \code{getResponseCurve} function (or in \code{rcurve} when \code{x} is \code{sdmModels}), there are some additional arguments:
+For \code{id="ensemble"}, \code{setting} is passed to \code{\link{ensemble}}. The default weighting statistic is AUC for binomial models and RMSE for Poisson and Gaussian models. To restrict curves to one species, use \code{species} or specify the appropriate model IDs in \code{setting}.
 
-- \code{size}: a numeric value; default is 100. Specifies the size of the variable sequence that is used as the x-axis in the response curve plot. Greater number results to a smoother curve.
 
-- \code{includeTest}: a logical value; default is FALSE; when a data object based on which a sdmModels is created containing independent test data; it specifies whether those records should be included into the response curve generation or not.
+For a stored curve object \code{r}, use \code{plot(r)} or \code{rcurve(r)}.
+Select variables with \code{plot(r, y="rain")} or \code{rcurve(r, n="rain")}.
+Numeric predictors use lines. Each factor level has its own labelled point.
+The panels share a response scale. Use \code{mean=FALSE} to see separate
+model predictions instead of the pointwise mean.
+
+With \code{mean=TRUE} and \code{confidence=TRUE}, shading or vertical
+segments display the 2.5 and 97.5 percentiles (type 7) of finite model
+predictions at each predictor value. At least two finite predictions
+are required for an interval. These are descriptive summaries of the
+selected fits. They do not measure uncertainty in the mean or give
+prediction intervals for new observations. With few fits, the endpoints
+can lie close to the observed extremes. A single fit or a single ensemble
+has no spread across models.
+
+When both numeric and categorical panels are requested, the optional
+\pkg{gridExtra} package places both ggplot2 plots on one page. Without
+it the two plots are returned as a list. Base graphics can display both
+types together without either package.
+
+Additional arguments for \code{getResponseCurve} and \code{rcurve} with
+a fitted model include the following.
+
+- \code{size} sets the number of grid points per numeric predictor
+(default 100). A finer grid leaves the model spread at shared points unchanged.
+
+- \code{includeTest} defaults to \code{FALSE}. Setting it to \code{TRUE} includes independent test rows in the displayed predictor ranges. For count and continuous models the fixed reference values still use only the training group.
 
 - \code{...}: additional arguments for the \code{plot} function (e.g., xlab, ylab, main, col, lwd, lty)
 
@@ -77,7 +105,9 @@ rcurve(x = m, id = 1) # for the first model
 
 rcurve(x = m, id = 1:2)
 
-rcurve(x = m, method = 'glm', smooth = TRUE) # only for models fitted using glm method & with smoothed curve
+r <- getResponseCurve(m, id=1:2, size=50)
+plot(r, gg=FALSE)
+rcurve(r, mean=FALSE, gg=FALSE)
 
 
 }

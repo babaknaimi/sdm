@@ -23,10 +23,14 @@ getThreshold(x, id, opt, species,...)
   \item{id}{can be either a numeric vector specifying the modelIDs corresponding to SDMs in \code{x}, or a single character "ensemble" to ask the function to find the best threshold for the ensemble of models}
   \item{opt}{specifies the optimisation criterion based on which a threshold is identified; default is opt = 2 (see \code{\link{evaluates}} for more details) }
   \item{species}{default = NULL, if the models for multiple species are available in \code{x}, \code{species} specifies the name of species or a single number specifies which species from the available species should be considered}
-  \item{...}{if \code{id = "ensemble"}, additional arguments are passed to the ensemble function; for example, \code{setting} list can be provided for the ensemble function!}
+  \item{...}{Use \code{wtest} for the partition used to identify a threshold. For an ensemble, use \code{setting} to select models, a single ensemble method and its weights.}
   }
 
 \details{
+For \code{id="ensemble"}, \code{wtest="training"} is the default. This uses all records in the training group. It is an in-sample cutoff. Use \code{wtest="test.dep"} only if all selected models share a held-out partition. Use \code{wtest="test.indep"} for a separate calibration group. Data used to choose the cutoff cannot also provide an independent assessment of that cutoff.
+
+Ensemble weights are selected separately by \code{setting}. To keep independent data out of both the cutoff and the weights, use \code{s <- list(method="weighted", wtest="training")} and supply the same \code{setting=s} to \code{getThreshold} and \code{ensemble}. Without an explicit weight partition, the usual ensemble preference for independent evaluations still applies. For individual model IDs the default is the partition used by \code{getEvaluation}.
+
 Both the \code{threshold} and \code{getThreshold} functions are the same
 
 }
@@ -84,7 +88,7 @@ threshold(x = m, id = 1:2, opt = 1) # get thresholds for the first and second mo
 
 threshold(x = m, id = 1:2, opt = 2) # get thresholds for the first and second models but different optimization parameter
 
-threshold(x = m, id = "ensemble", opt = 2) # get threshold based on the ensemble of models
+sdm::threshold(x = m, id = "ensemble", opt = 2) # get threshold based on the ensemble of models
 
 }
 }

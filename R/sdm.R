@@ -1,12 +1,12 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  Feb 2024
-# Version 5.2
+# Date (last update):  Dec. 2026
+# Version 5.18
 # Licence GPL v3
 #--------
 
 
 .methodFix <- function(n) {
-  .addMethods()
+  if (!.sdmOptions$getOption('sdmLoaded')) .addMethods()
   for (i in seq_along(n)) {
     nx <- .sdmMethods$whichMethod(n[i])
     if (!is.null(nx)) n[i] <- nx
@@ -15,8 +15,22 @@
   n
 }
 #----------
+.selectMethods <- function(methods) {
+  m <- .methodFix(methods)
+  if (anyNA(m)) {
+    missing <- methods[is.na(m)]
+    unavailable <- .sdmOptions$getOption('unavailableMethods')
+    known <- !is.na(pmatch(tolower(missing),unavailable,duplicates.ok=TRUE))
+    if (any(!known)) stop(paste('methods',paste(missing[!known],collapse=', '),'do not exist!'))
+    warning(paste('excluded because required packages are unavailable -',paste(missing,collapse=', ')),call.=FALSE)
+    m <- m[!is.na(m)]
+  }
+  if (!length(m)) stop('no modelling method is available')
+  unique(m)
+}
+#----------
 .replicate.methodFix <- function(n) {
-  .addMethods()
+  if (!.sdmOptions$getOption('sdmLoaded')) .addMethods()
   for (i in seq_along(n)) {
     nx <- .replicateMethods$whichMethod(n[i])
     if (!is.null(nx)) n[i] <- nx
@@ -32,6 +46,7 @@
   o <- lapply(sp,function(x) {
     if (!is.null(x@presence)) return('binomial')
     else if (!is.null(x@abundance)) return('poisson')
+    else if (!is.null(.getNumericalRecords(x))) return('gaussian')
     else if (!is.null(x@Multinomial)) return('multinomial')
     else return(NA)
   })
@@ -39,6 +54,89 @@
   o <- as.character(o)
   names(o) <- n
   o
+}
+#-------------
+
+.distributionNames <- function(x) {
+  if (!is.character(x) || !length(x) || anyNA(x)) stop('distribution should be a character vector')
+  x <- tolower(x)
+  x[x == 'normal'] <- 'gaussian'
+  if (any(!x %in% c('binomial','poisson','gaussian'))) stop('distribution should be binomial, poisson or gaussian')
+  x
+}
+#-------------
+.setDistribution <- function(data,s,distribution=NULL) {
+  sp <- s@sdmFormula@vars@species
+  if (!all(sp %in% names(data@species))) stop('the selected responses are missing from the data')
+  auto <- .getSpeciesDistribution(data,sp)
+  d <- auto
+  if (is.null(distribution)) {
+    # Preserve the selected family when a saved setting is used again.
+    w <- intersect(sp,names(s@distribution))
+    w <- w[s@distribution[w] %in% c('binomial','poisson','gaussian')]
+    d[w] <- s@distribution[w]
+  } else {
+    distribution <- .distributionNames(distribution)
+    n <- names(distribution)
+    if (is.null(n)) {
+      if (length(distribution) != 1L) stop('name each distribution by response')
+      d[] <- distribution
+    } else {
+      if (anyDuplicated(n) || !all(n %in% sp)) stop('distribution names should be unique response names from the formula')
+      d[n] <- distribution
+    }
+  }
+  keep <- character()
+  for (i in sp) {
+    f <- d[[i]]
+    if (!auto[[i]] %in% c('binomial','poisson','gaussian','multinomial'))
+      stop(paste('cannot determine the distribution of',i))
+    allowed <- switch(auto[[i]],binomial=c('binomial','poisson','gaussian'),
+                      poisson=c('poisson','gaussian'),gaussian='gaussian',multinomial='multinomial')
+    if (!f %in% allowed)
+      stop(paste('incompatible distribution for',i,'-',f,'requested for',data@species[[i]]@type,'data'))
+    m <- .methodsForDistribution(s@methods,f)
+    if (!length(m)) stop(paste('no compatible method for',i,paste0('(',f,') among'),paste(s@methods,collapse=', ')))
+    if (length(m) < length(s@methods)) {
+      warning(paste('excluded for',i,paste0('(',f,') -'),paste(setdiff(s@methods,m),collapse=', ')),call.=FALSE)
+    }
+    keep <- union(keep,m)
+  }
+  s@distribution <- d
+  s@methods <- s@methods[s@methods %in% keep]
+  s
+}
+#-------------
+
+.checkFitDistribution <- function(settings,mo,sp,distribution) {
+  # Check the final settings, after both the method rules and user overrides.
+  f <- settings[['family']]
+  if (mo == 'mars') f <- settings[['glm']][['family']]
+  if (mo == 'brt') {
+    f <- settings[['distribution']]
+    if (is.list(f)) f <- f[['name']]
+    if (identical(f,'bernoulli')) f <- 'binomial'
+  }
+  if (inherits(f,'family')) f <- f$family
+  if (is.function(f)) {
+    if (identical(f,stats::gaussian)) f <- 'gaussian'
+    else if (identical(f,stats::poisson)) f <- 'poisson'
+    else if (identical(f,stats::binomial)) f <- 'binomial'
+  }
+  conflict <- is.character(f) && length(f) == 1L && f != distribution &&
+    (f %in% c('binomial','gaussian','poisson') ||
+     (mo %in% c('glm','glmpoly','gam','glmnet','brt','mars') && distribution %in% c('gaussian','poisson')))
+  if (mo %in% c('cart','rf') && !is.null(settings[['poissonCV']])) {
+    cv <- settings[['poissonCV']]
+    if (!is.numeric(cv) || length(cv)!=1L || is.na(cv) || cv<=0 ||
+        (is.finite(cv) && (!is.finite(cv^2) || !is.finite(1/cv^2))))
+      stop('poissonCV should be a positive coefficient of variation or Inf.')
+    if (distribution!='poisson' && is.finite(cv)) conflict <- TRUE
+  }
+  if (mo == 'ranger' && distribution %in% c('gaussian','poisson') && isTRUE(settings[['probability']])) conflict <- TRUE
+  if (mo == 'rpart' && distribution %in% c('gaussian','poisson') &&
+      !identical(settings[['method']],if (distribution == 'poisson') 'poisson' else 'anova')) conflict <- TRUE
+  if (conflict) stop(paste('fit settings for',mo,'conflict with the',distribution,'distribution for',sp))
 }
 #-------------
 
@@ -154,71 +252,48 @@
       xx
 }
 #------------
+.methodPackages <- function(m) {
+  # .temp marks registered functions and is not a package
+  lapply(.sdmMethods$getPackageNames(m),function(x) x[x != '.temp'])
+}
+#------------
 .pkgLoad <- function(m) {
-  # m is method names (this loads the packages that are required for the methods)
-  # written to be used for evaluating in clusters (parallelisation...)
-  pkgs <- .sdmMethods$getPackageNames(m)
-  .sdm...temp <- NULL; rm(.sdm...temp)
-  pos <- 1
-  
-  w <- sapply(pkgs, function(x) '.temp' %in% x)
-  
-  if (any(w)) {
-    if (".sdm...temp" %in% ls(pattern='^.sdm..',pos=1,all.names = TRUE)) {
-      ww <- ls(.sdmMethods$userFunctions)
-      rm(list=ww,pos=1)
-      rm(.sdm...temp,pos=1)
-    }
-    #----
-    for (i in which(w)) pkgs[[i]] <- pkgs[[i]][which(pkgs[[i]] != '.temp')]
-    #----
-    w <- ls(.sdmMethods$userFunctions)
-    
-    if (length(w) > 0) {
-      assign('.sdm...temp',c(),envir = as.environment(pos))
-      for (ww in w) {
-        if (!exists(ww,where=1)) {
-          assign(ww,.sdmMethods$userFunctions[[ww]],envir = as.environment(pos))
-          .sdm...temp <<- c(.sdm...temp,ww)
-        }
-      }
-    }
-  }
-  
-  ww <- .loadLib(pkgs)
-  all(ww)
+  # load the packages required for the methods on workers
+  all(.loadLib(.methodPackages(m)))
 }
 
 #----------
-.generateWL <- function(d,s,filename=NULL) {
-  pkgs <- .sdmMethods$getPackageNames(s@methods)
-  .sdm...temp <- NULL; rm(.sdm...temp)
-  pos <- 1
-  
-  w <- sapply(pkgs, function(x) '.temp' %in% x)
-  
-  if (any(w)) {
-    if (".sdm...temp" %in% ls(pattern='^.sdm..',pos=1,all.names = TRUE)) {
-      ww <- ls(.sdmMethods$userFunctions)
-      rm(list=ww,pos=1)
-      rm(.sdm...temp,pos=1)
-    }
-    #----
-    for (i in which(w)) pkgs[[i]] <- pkgs[[i]][which(pkgs[[i]] != '.temp')]
-    #----
-    w <- ls(.sdmMethods$userFunctions)
-    
-    if (length(w) > 0) {
-      assign('.sdm...temp',c(),envir = as.environment(pos))
-      for (ww in w) {
-        if (!exists(ww,where=1)) {
-          assign(ww,.sdmMethods$userFunctions[[ww]],envir = as.environment(pos))
-          .sdm...temp <<- c(.sdm...temp,ww)
-        }
-      }
+.splitFeatureFrame <- function(s,train,effort=NULL) {
+  f <- s@sdmFormula
+  nf <- f@vars@numeric$names
+  if (length(nf)) f@vars@numeric <- .getDataParams(train,nf=nf)
+  # Retain the declared indicator columns but count only the sampled records.
+  for (v in names(f@vars@categorical)) {
+    lev <- f@vars@categorical[[v]]$levels
+    f@vars@categorical[[v]]$count <- as.numeric(table(factor(train[[v]],levels=lev)))
+  }
+  ff <- .getFeatureFrame(f,train)
+  if (!is.null(effort)) ff@featureGenerator <- .offsetFrame(ff@featureGenerator,effort)
+  ff
+}
+#---------
+.frameArgs <- function(args,ff,columns) {
+  for (j in seq_along(args)) {
+    v <- args[[j]]
+    if (is(v,'.sdmVariables')) {
+      v@varInfo <- list(numeric=ff@numeric,categorical=ff@categorical)
+      v@features.numeric <- columns[-1]
+      args[[j]] <- v
+    } else if (inherits(v,'formula') && identical(names(args)[j],'formula') &&
+               !identical(all.vars(v),columns)) {
+      args[[j]] <- .getFormula(columns,env=environment(v))
     }
   }
-  
+  args
+}
+#---------
+.generateWL <- function(d,s,filename=NULL) {
+  pkgs <- .methodPackages(s@methods)
   ww <- .loadLib(pkgs)
   if (!all(ww)) {
     if (!any(ww)) {
@@ -243,8 +318,18 @@
   #-----------
   if (length(s@parallelSetting@ncore) == 0) s@parallelSetting@ncore <- 1
   
+  effort <- .offsetName(s@sdmFormula@formula)
+  if (!is.null(.offsetName(d@sdmFormula@formula)) && is.null(effort))
+    stop('Repeat offset(log(effort)) in the fitting formula or use the stored formula.')
+  if (!is.null(effort)) {
+    if (any(s@methods!='glm') || any(s@distribution!='poisson'))
+      stop('Formula effort offsets currently require Poisson GLMs.')
+    if (!is.null(s@featureFrame@transformers)) stop('Use untransformed predictors with an effort offset.')
+    s@featureFrame@featureGenerator <- .offsetFrame(s@featureFrame@featureGenerator,effort)
+  }
   w <- new('.workload',ncore=s@parallelSetting@ncore,data=d,setting=s,frame=s@featureFrame,filename=filename)
   #-----
+  w$arguments$effort <- effort
   hasTest <- 'test' %in% d@groups$training@values[,2]
   nFact <- NULL
   if (!is.null(d@factors) > 0 && any(d@factors %in% s@sdmFormula@vars@names)) nFact <- d@factors[d@factors %in% s@sdmFormula@vars@names]
@@ -268,6 +353,18 @@
     w$getSdmVariables(sp=sp,nf=nf,nFact = nFact)
   }
   #------------
+  # Issue a single diagnostic before scheduling any Maxlike replicates.
+  if ('maxlike' %in% s@methods) {
+    selected <- names(w$train)
+    check <- vapply(selected,function(sp) {
+      y <- d@species[[sp]]
+      s@distribution[[sp]]=='binomial' && (identical(y@type,'Presence-Absence') ||
+        isTRUE(attr(y,'mixedBackground',exact=TRUE)))
+    },logical(1))
+    if (any(check)) warning('Maxlike treats all zero-coded training rows for ',
+      paste(selected[check],collapse=', '),' as background. Surveyed absences alone can give misleading probabilities. ',
+      'Use presence records with a representative background sample supplied via bg in sdmData().',call.=FALSE)
+  }
   w$funs[['fit']] <- .sdmMethods$getFitFunctions(s@methods)
   w$arguments[['fit']] <- .sdmMethods$getFitArguments(s@methods)
   w$funs[['predict']] <- .sdmMethods$getPredictFunctions(s@methods)
@@ -279,11 +376,9 @@
   w$settingRules <- lapply(mo,function(x) .sdmMethods$Methods[[x]]@settingRules)
   #------ applying the setting rules & overriding the user settings:
   for (mo in w$setting@methods) {
-    .u <- NULL
-    if (!is.null(w$setting@modelSettings) && mo %in% names(w$setting@modelSettings)) {
-      .u <- w$setting@modelSettings[[mo]]
-    }
     for (sp in names(w$train)) {
+      if (!length(.methodsForDistribution(mo,s@distribution[[sp]]))) next
+      .u <- w$setting@modelSettings[[mo]]
       w$arguments[['overriden_settings']][['fit']][[mo]][[sp]] <- w$arguments$fit[[mo]]$settings
       w$arguments[['overriden_settings']][['predict']][[mo]][[sp]] <- w$arguments$predict[[mo]]$settings
       #-------
@@ -334,6 +429,27 @@
           } else w$arguments[['overriden_settings']][['fit']][[mo]][[sp]] <- c(w$arguments[['overriden_settings']][['fit']][[mo]][[sp]],.u)
         }
       }
+      opts <- w$arguments$overriden_settings$fit[[mo]][[sp]]
+      if (mo=='enfa') {
+        opts <- .enfaSettings(opts,d@species[[sp]],sp)
+        w$arguments$overriden_settings$fit[[mo]][[sp]] <- opts
+      }
+      for (key in c('weights','case.weights','offset')) {
+        v <- opts[[key]]
+        if (is.null(v)) next
+        if (!is.numeric(v) || !is.null(dim(v)) || length(v)!=nrow(w$train[[sp]]$sdmDataFrame) ||
+            any(!is.finite(v))) stop(paste(key,'must contain one finite number per training row for',sp))
+        if (key!='offset' && (any(v<0) || !any(v>0))) stop('Case weights must be non-negative with positive total weight.')
+      }
+      if (!is.null(effort) && inherits(opts$family,'family') && opts$family$link!='log')
+        stop('Survey effort requires a log link.')
+      if (!is.null(opts$offset)) {
+        if (!is.null(effort)) stop('Specify only one offset.')
+        if (mo!='glm' || hasTest || s@distribution[[sp]]=='binomial')
+          stop('A training offset vector requires a numeric GLM without independent data. For survey effort use offset(log(effort)).')
+        if ('.sdmOffset' %in% names(w$train[[sp]]$sdmDataFrame)) stop('Rename the reserved column .sdmOffset.')
+      }
+      .checkFitDistribution(w$arguments[['overriden_settings']][['fit']][[mo]][[sp]],mo,sp,s@distribution[[sp]])
     }
   }
   
@@ -341,64 +457,50 @@
   
  
   for (mo in s@methods) {
-    wc <- unlist(lapply(w$arguments$fit[[mo]]$params,function(x) is.character(x)))
-    if (any(!wc)) {
-      if (!all(unlist(lapply(w$arguments$fit[[mo]]$params[!wc],function(x) is.function(x))))) {
-        warning(paste('parameter definition for the model',mo,'in the model container is not correctly defined!'))
-        cat('\nmethod',mo,'is removed because the definition for the fit parameters',paste(names(w$arguments$fit[[mo]]$params)[!wc],collapse=', '),' is not correct!\n')
-        w$setting@methods <- .excludeVector(w$setting@methods,mo)
-        w$arguments$fit <- w$arguments$fit[-which(names(w$arguments$fit) == mo)]
-        w$arguments$predict <- w$arguments$predict[-which(names(w$arguments$predict) == mo)]
-        w$funs$fit <- w$funs$fit[-which(names(w$funs$fit) == mo)]
-        w$funs$predict <- w$funs$predict[-which(names(w$funs$predict) == mo)]
-        w$dataObject.names <- w$dataObject.names[-which(names(w$dataObject.names) == mo)]
-      } else {
-        for (n in names(w$arguments$fit[[mo]]$params)[!wc]) {
-          .nn <- paste0(n,'_',mo,'_fit') # a specific name is generated and added to w$params to which the function is assigned
-          # the assigned function will be called when the w$generateParams is executed to generate the customised parameters defined through the function in the model definition
-          w$params[[.nn]] <- w$arguments$fit[[mo]]$params[[n]]
-          w$arguments$fit[[mo]]$params[[n]] <- .nn
-        }
-      }
-    }
-    #-----
-    if (mo %in% w$setting@methods) {
-      wc <- unlist(lapply(w$arguments$predict[[mo]]$params,function(x) is.character(x)))
-      if (any(!wc)) {
-        if (!all(unlist(lapply(w$arguments$predict[[mo]]$params[!wc],function(x) is.function(x))))) {
-          warning(paste('parameter definition for the model',mo,'in the model container is not correctly defined!'))
-          cat('\nmethod',mo,'is removed because the definition for the predict parameters',paste(names(w$arguments$predict[[mo]]$params)[!wc],collapse=', '),' is not correct!\n')
-          w$setting@methods <- .excludeVector(w$setting@methods,mo)
-          w$arguments$fit <- w$arguments$fit[-which(names(w$arguments$fit) == mo)]
-          w$arguments$predict <- w$arguments$predict[-which(names(w$arguments$predict) == mo)]
-          w$funs$fit <- w$funs$fit[-which(names(w$funs$fit) == mo)]
-          w$funs$predict <- w$funs$predict[-which(names(w$funs$predict) == mo)]
-          w$dataObject.names <- w$dataObject.names[-which(names(w$dataObject.names) == mo)]
-        } else {
-          for (n in names(w$arguments$predict[[mo]]$params)[!wc]) {
-            .nn <- paste0(n,'_',mo,'_predict') 
-            w$params[[.nn]] <- w$arguments$predict[[mo]]$params[[n]]
-            w$arguments$predict[[mo]]$params[[n]] <- .nn
-          }
-        }
-      }
+    for (stage in c('fit','predict')) {
+      a <- .methodParams(w$funs[[stage]][[mo]],w$arguments[[stage]][[mo]]$params,
+                         w$dataObject.names[[mo]][[stage]],predict=stage=='predict')
+      w$funs[[stage]][[mo]] <- a$fun
+      w$arguments[[stage]][[mo]]$params <- a$params
     }
   }
   #-----------------
-  
+
   if (!is.null(s@replicate)) {
     f <- .replicateMethods$getFunctions(s@replicate)
     for (sp in names(w$train)) {
-      if (d@species[[sp]]@type %in% c('Presence-Absence','Presence-Background')) family <- 'binomial'
-      else if (d@species[[sp]]@type %in% c('Abundance')) family <- 'poisson'
-      else if (d@species[[sp]]@type %in% c('Multinomial')) family <- 'Multinomial'
-      else family <- 'Numerical'
-      
-      # sdmDataFrame! Leter should be checked for other types of data!
+      family <- s@distribution[[sp]]
+      y <- w$train[[sp]]$sdmDataFrame[,sp]
+      # There is no second class to stratify in presence-only data.
+      if (family=='binomial' && all(y==1)) family <- 'presence'
+      k <- s@cv.folds
+      if (length(k)>1L) {
+        k <- unname(k[as.character(w$recordIDs[[sp]]$train$rID)])
+        if (anyNA(k) || length(unique(k))<2L)
+          stop('cv.folds must cover all training records and at least two folds for ',sp,'.')
+      }
       for (ff in f) {
-        w$replicates[[sp]] <- c(w$replicates[[sp]],ff(x=w$train[[sp]][['sdmDataFrame']][,sp],family=family,stratify=TRUE,test.percent=s@test.percentage,nfolds=s@cv.folds,replicates=s@n.replicates))
+        w$replicates[[sp]] <- c(w$replicates[[sp]],ff(x=y,family=family,stratify=TRUE,
+          test.percent=s@test.percentage,nfolds=k,replicates=s@n.replicates))
       }
     }
+  }
+  # Learn numeric transformations only from the actual training draws.
+  # Ordinary linear terms can still use the shared frame.
+  learned <- !is.null(s@featureFrame@transformers) || 'maxlike' %in% s@methods ||
+    any(vapply(s@sdmFormula@model.terms,function(z)
+      is(z,'.hinge') || is(z,'.threshold') || (is(z,'.poly') && !z@raw),logical(1)))
+  if (learned && length(w$replicates)) {
+    for (sp in names(w$replicates)) {
+      rows <- w$getDataFrame(sp=sp)
+      w$arguments$frames[[sp]] <- lapply(w$replicates[[sp]],function(part) {
+        try(.splitFeatureFrame(s,rows[part$train,,drop=FALSE],effort),silent=TRUE)
+      })
+    }
+  }
+  # Numeric fits must not share random draws with permutation importance.
+  if (any(s@distribution %in% c('poisson','gaussian'))) {
+    w$arguments$taskSeed <- if (is.numeric(s@seed)) s@seed[1] else sample.int(2147483646L,1)
   }
   #-----
   w
@@ -411,8 +513,7 @@ if (!isGeneric("sdm")) {
 
 setMethod('sdm', signature(formula='ANY',data='sdmdata',methods='character'), 
           function(formula,data,methods,...) {
-            a <- c('interaction.depth','n','replication','cv.folds','test.percent','bg','bg.n','var.importance','response.curve','var.selection','setting','ncore','modelSettings','seed','parallelSetting','filename')
-            .sdm...temp <- NULL; rm(.sdm...temp)
+            a <- c('interaction.depth','n','replication','cv.folds','test.percent','bg','bg.n','var.importance','response.curve','var.selection','setting','ncore','modelSettings','seed','parallelSetting','filename','distribution')
             dot <- list(...)
             ndot <- names(dot)
             if (length(ndot) > 0) {
@@ -441,20 +542,13 @@ setMethod('sdm', signature(formula='ANY',data='sdmdata',methods='character'),
             s <- do.call('sdmSetting',dot)
             w <- .generateWL(data,s,filename = filename)
             w <- w$fit()
-            #if (".sdmMethods$userFunctions" %in% search()) detach('.sdmMethods$userFunctions')
-            if (".sdm...temp" %in% ls(pattern='^.sdm..',pos=1,all.names = TRUE)) {
-              ww <- ls(.sdmMethods$userFunctions)
-              rm(list=ww,pos=1)
-              rm(.sdm...temp,pos=1)
-            }
             w
           }
 )
 
 setMethod('sdm', signature(formula='ANY',data='sdmdata',methods='.sdmCorSetting'), 
           function(formula,data,methods,...) {
-            a <- c('interaction.depth','n','replication','cv.folds','test.percent','bg','bg.n','var.importance','response.curve','var.selection','setting','ncore','modelSettings','seed','parallelSetting','filename')
-            .sdm...temp <- NULL; rm(.sdm...temp)
+            a <- c('interaction.depth','n','replication','cv.folds','test.percent','bg','bg.n','var.importance','response.curve','var.selection','setting','ncore','modelSettings','seed','parallelSetting','filename','distribution')
             dot <- list(...)
             ndot <- names(dot)
             if (length(ndot) > 0) {
@@ -472,94 +566,33 @@ setMethod('sdm', signature(formula='ANY',data='sdmdata',methods='.sdmCorSetting'
               dot <- dot[-w]
             } else filename <- NULL
             
-            s <- methods
-            
-            if (missing(formula) && !all(s@sdmFormula@vars@names %in% data@features.name)) s@sdmFormula <- data@sdmFormula
-            else if (inherits(formula,'sdmFormula')) s@sdmFormula <- formula
-            else if (inherits(formula,'formula')) {  
-              s@sdmFormula <- .exFormula(formula,as.data.frame(data)[,-1])
-            }
-            
+            if (missing(formula)) formula <- NULL
+            s <- .settingFeatures(methods,data,formula,sobj=methods)
+
             if (length(dot) > 0) {
                 if (length(ndot) > 0) {
                   for (nd in ndot) {
                     if (nd == 'interaction.depth') interaction.depth <- dot[[nd]]
-                    else if (nd == 'ncore') s@parallelSetting@ncore <- dot[[nd]]
-                    else if (nd == 'replication') s@replicate <- dot[[nd]]
-                    else if (nd == 'cv.folds') s@cv.folds <- dot[[nd]]
+                    else if (nd == 'n') s@n.replicates <- .replicateCount(dot[[nd]])
                     else if (nd == 'test.percent') s@test.percentage <- dot[[nd]]
                     else if (nd == 'bg') s@pseudo.absence.methods <- dot[[nd]]
                     else if (nd == 'bg.n') s@n.pseudo.absence <- dot[[nd]]
-                    else if (nd == 'var.importance') s@varImportance.methods <- dot[[nd]]
+                    else if (nd == 'var.importance') s@varImportance.methods <- as.character(dot[[nd]])
                     else if (nd == 'response.curve'&& is.logical(dot[[nd]])) s@response.curve <- dot[[nd]]
                     else if (nd == 'var.selection' && is.logical(dot[[nd]])) s@var.selection <- dot[[nd]]
                     else if (nd == 'modelSettings') s@modelSettings <- dot[[nd]]
-                    else if (nd == 'seed') s@seed <- dot[[nd]]
-                    else if (nd == 'parallelSetting' && is.list(dot[[nd]])) {
-                      parallelSetting <- dot[[nd]]
-                      nparallel <- names(parallelSetting)
-                      a <- c('ncore','doParallel','method','cluster','hosts','fork','type')
-                      nparallel <- .pmatch(nparallel,a)
-                      w <- which(!is.na(nparallel))
-                      if (length(w) > 0) {
-                        parallelSetting <- parallelSetting[w]
-                        nparallel <- nparallel[w]
-                        names(parallelSetting) <- nparallel
-                      }
-                      #--
-                      if ('ncore' %in% nparallel) s@parallelSetting@ncore <- parallelSetting$ncore
-                      else s@parallelSetting@ncore <- max(c(floor(parallel::detectCores() * 0.5),1))
-                      #--
-                      if ('method' %in% nparallel) {
-                        if (parallelSetting$method %in% c('parallel','foreach','future')) s@parallelSetting@method <- parallelSetting$method
-                        else {
-                          warning('parallelisation method is not recognised; the default value ("parallel") is used!')
-                          s@parallelSetting@method <- 'parallel'
-                        }
-                      } else s@parallelSetting@method <- 'parallel'
-                      #--
-                      if ('strategy' %in% nparallel) {
-                        parallelSetting$strategy <- tolower(parallelSetting$strategy)[1]
-                        if (!parallelSetting$strategy %in% c('species','method','replicate','simple','auto')) {
-                          warning('The parallel strategy is not recognised (should be one of c("auto","species","method","replicate","simple")); the default, "auto", is used!')
-                          s@parallelSetting@strategy <- 'auto'
-                        } else s@parallelSetting@strategy <- parallelSetting$strategy
-                      } else s@parallelSetting@strategy <- 'auto'
-                      #---
-                      if ('fork' %in% nparallel) {
-                        if (is.logical(parallelSetting$fork)) {
-                          if (parallelSetting$fork && .is.windows()) {
-                            warning('"fork" in parallelisation setting cannot be TRUE on Windows Operating Systems; It is changed to FALSE!')
-                            s@parallelSetting@fork <- FALSE
-                          } else s@parallelSetting@fork <- parallelSetting$fork
-                        } else {
-                          warning('"fork" in parallelisation setting should be logical; the default value is used!')
-                          s@parallelSetting@fork <- !.is.windows()
-                        }
-                      } else s@parallelSetting@fork <- !.is.windows()
-                      #--
-                      if ('type' %in% nparallel) s@parallelSetting@type <- parallelSetting$type
-                      #--
-                      if ('doParallel' %in% nparallel && is.expression(parallelSetting$doParallel)) s@parallelSetting@doParallel <- parallelSetting$doParallel
-                      #--
-                      if ('cluster' %in% nparallel && inherits(parallelSetting$cluster,'cluster')) s@parallelSetting@cl <- parallelSetting$cluster
-                      #--
-                      if ('hosts' %in% nparallel && is.character(parallelSetting$hosts)) s@parallelSetting@hosts <- parallelSetting$hosts
-                    }
+                    else if (nd == 'seed' && !is.null(dot[[nd]])) s@seed <- .fitSeed(dot[[nd]])
                   }
+                  s@parallelSetting <- .parallelOptions(dot[['parallelSetting']],dot[['ncore']],s@parallelSetting)
                 }
               }
             
             if (!.sdmOptions$getOption('sdmLoaded')) .addMethods()
             
+            s <- .replicationSetting(s,data,dot[['replication']],dot[['cv.folds']])
+            s <- .setDistribution(data,s,dot[['distribution']])
             w <- .generateWL(data,s, filename = filename)
             w <- w$fit(woL=w)
-            #if (".sdmMethods$userFunctions" %in% search()) detach('.sdmMethods$userFunctions')
-            if (".sdm...temp" %in% ls(pattern='^.sdm..',pos=1,all.names = TRUE)) {
-              ww <- ls(.sdmMethods$userFunctions)
-              rm(list=ww,pos=1)
-              rm(.sdm...temp,pos=1)
-            }
             w
           }
 )
@@ -567,8 +600,7 @@ setMethod('sdm', signature(formula='ANY',data='sdmdata',methods='.sdmCorSetting'
 
 setMethod('sdm', signature(formula='sdmdata',data='.sdmCorSetting',methods='ANY'), 
           function(formula,data,methods,...) {
-            a <- c('interaction.depth','n','replication','cv.folds','test.percent','bg','bg.n','var.importance','response.curve','var.selection','setting','ncore','modelSettings','seed','parallelSetting','filename')
-            .sdm...temp <- NULL; rm(.sdm...temp)
+            a <- c('interaction.depth','n','replication','cv.folds','test.percent','bg','bg.n','var.importance','response.curve','var.selection','setting','ncore','modelSettings','seed','parallelSetting','filename','distribution')
             dot <- list(...)
             ndot <- names(dot)
             if (length(ndot) > 0) {
@@ -586,99 +618,37 @@ setMethod('sdm', signature(formula='sdmdata',data='.sdmCorSetting',methods='ANY'
               dot <- dot[-w]
             } else filename <- NULL
             
-            s <- data
             d <- formula
+            s <- .settingFeatures(data,d,sobj=data)
             
             if (!.sdmOptions$getOption('sdmLoaded')) .addMethods()
             
             if (!missing(methods) && is.character(methods)) {
-              m <- .methodFix(methods)
-              if (any(is.na(m))) warning(paste('methods',paste(methods[is.na(m)],collapse=', '),'do not exist!'))
-              if (!all(is.na(m))) {
-                m <- unique(m[!is.na(m)])
-                s@methods <- m
-              }
+              s@methods <- .selectMethods(methods)
             }
             #-----------
             if (length(dot) > 0) {
                 if (length(ndot) > 0) {
                   for (nd in ndot) {
                     if (nd == 'interaction.depth') interaction.depth <- dot[[nd]]
-                    else if (nd == 'ncore') s@parallelSetting@ncore <- dot[[nd]]
-                    else if (nd == 'replication') s@replicate <- dot[[nd]]
-                    else if (nd == 'cv.folds') s@cv.folds <- dot[[nd]]
+                    else if (nd == 'n') s@n.replicates <- .replicateCount(dot[[nd]])
                     else if (nd == 'test.percent') s@test.percentage <- dot[[nd]]
                     else if (nd == 'bg') s@pseudo.absence.methods <- dot[[nd]]
                     else if (nd == 'bg.n') s@n.pseudo.absence <- dot[[nd]]
-                    else if (nd == 'var.importance') s@varImportance.methods <- dot[[nd]]
+                    else if (nd == 'var.importance') s@varImportance.methods <- as.character(dot[[nd]])
                     else if (nd == 'response.curve'&& is.logical(dot[[nd]])) s@response.curve <- dot[[nd]]
                     else if (nd == 'var.selection' && is.logical(dot[[nd]])) s@var.selection <- dot[[nd]]
                     else if (nd == 'modelSettings') s@modelSettings <- dot[[nd]]
-                    else if (nd == 'seed') s@seed <- dot[[nd]]
-                    else if (nd == 'parallelSetting' && is.list(dot[[nd]])) {
-                      parallelSetting <- dot[[nd]]
-                      nparallel <- names(parallelSetting)
-                      a <- c('ncore','doParallel','method','cluster','hosts','fork','type')
-                      nparallel <- .pmatch(nparallel,a)
-                      w <- which(!is.na(nparallel))
-                      if (length(w) > 0) {
-                        parallelSetting <- parallelSetting[w]
-                        nparallel <- nparallel[w]
-                        names(parallelSetting) <- nparallel
-                      }
-                      #--
-                      if ('ncore' %in% nparallel) s@parallelSetting@ncore <- parallelSetting$ncore
-                      else s@parallelSetting@ncore <- max(c(floor(parallel::detectCores() * 0.5),1))
-                      
-                      #--
-                      if ('method' %in% nparallel) {
-                        if (parallelSetting$method %in% c('parallel','foreach')) s@parallelSetting@method <- parallelSetting$method
-                        else {
-                          warning('parallelisation method is not recognised; the default value ("parallel") is used!')
-                          s@parallelSetting@method <- 'parallel'
-                        }
-                      } else s@parallelSetting@method <- 'parallel'
-                      #--
-                      if ('strategy' %in% nparallel) {
-                        parallelSetting$strategy <- tolower(parallelSetting$strategy)[1]
-                        if (!parallelSetting$strategy %in% c('species','method','replicate','simple','auto')) {
-                          warning('The parallel strategy is not recognised (should be one of c("auto","species","method","replicate","simple")); the default, "auto", is used!')
-                          s@parallelSetting@strategy <- 'auto'
-                        } else s@parallelSetting@strategy <- parallelSetting$strategy
-                      } else s@parallelSetting@strategy <- 'auto'
-                      #---
-                      if ('fork' %in% nparallel) {
-                        if (is.logical(parallelSetting$fork)) {
-                          if (parallelSetting$fork && .is.windows()) {
-                            warning('"fork" in parallelisation setting cannot be TRUE on Windows Operating Systems; It is changed to FALSE!')
-                            s@parallelSetting@fork <- FALSE
-                          } else s@parallelSetting@fork <- parallelSetting$fork
-                        } else {
-                          warning('"fork" in parallelisation setting should be logical; the default value is used!')
-                          s@parallelSetting@fork <- !.is.windows()
-                        }
-                      } else s@parallelSetting@fork <- !.is.windows()
-                      #--
-                      if ('type' %in% nparallel) s@parallelSetting@type <- parallelSetting$type
-                      #--
-                      if ('doParallel' %in% nparallel && is.expression(parallelSetting$doParallel)) s@parallelSetting@doParallel <- parallelSetting$doParallel
-                      #--
-                      if ('cluster' %in% nparallel && inherits(parallelSetting$cluster,'cluster')) s@parallelSetting@cl <- parallelSetting$cluster
-                      #--
-                      if ('hosts' %in% nparallel && is.character(parallelSetting$hosts)) s@parallelSetting@hosts <- parallelSetting$hosts
-                    }
+                    else if (nd == 'seed' && !is.null(dot[[nd]])) s@seed <- .fitSeed(dot[[nd]])
                   }
+                  s@parallelSetting <- .parallelOptions(dot[['parallelSetting']],dot[['ncore']],s@parallelSetting)
                 }
               }
             
+            s <- .replicationSetting(s,d,dot[['replication']],dot[['cv.folds']])
+            s <- .setDistribution(d,s,dot[['distribution']])
             w <- .generateWL(d,s,filename = filename)
-            w <- w$fit(woL=w)
-            #if (".sdmMethods$userFunctions" %in% search()) detach('.sdmMethods$userFunctions')
-            if (".sdm...temp" %in% ls(pattern='^.sdm..',pos=1,all.names = TRUE)) {
-              ww <- ls(.sdmMethods$userFunctions)
-              rm(list=ww,pos=1)
-              rm(.sdm...temp,pos=1)
-            }
+            w <- w$fit()
             w
           }
 )
@@ -692,284 +662,296 @@ setMethod('sdm', signature(formula='sdmdata',data='.sdmCorSetting',methods='ANY'
 
 
 
-.getRunTaskTable <- function(r,species,models,runs=NULL,nc=1) {
-  ######- revised!
-  # r is run.info table
-  # returns a list of tasks for parallelising
-  #---------------
-  # for type=species: the parallelisation is on the first level of the list which is species name
-  # for type=runs: the parallelisation is on the third level of the list which is replicateID
-  # for type=methods: the parallelisation is on the second level of the list which is method
-  # for type=species.noRun: the parallelisation is on the first level of the list which is species name
-  # for type=methods.noRun: the parallelisation is on the second level of the list which is method
-  # simple & simple.noRun is used when parallelisation should be running over the main task list including all tasks
-  #################################
-  o <- list()
-  for (sp in species) {
-    o[[sp]] <- list()
-    for (i in models) o[[sp]][[i]] <- r[r$species == sp & r$method == i,]
+# Partition only the valid model IDs. A species may have fewer folds or a
+# different set of methods from the next species in the same workload.
+.fitGroups <- function(tasks,strategy,ncore) {
+  if (is.null(strategy)) strategy <- 'auto'
+  if (strategy=='replicate' && all(is.na(tasks$replicationID))) {
+    warning('No replications were requested. Scheduling individual fits.')
+    strategy <- 'simple'
   }
-  if (!is.null(runs)) {
-    if (length(species) > length(runs)) {
-      if (length(species) >= nc) .type <- 'species'
-      else .type <- 'simple'
-    } else {
-      if (length(runs) >= length(models)) {
-        if (length(runs) >= nc) .type <- 'runs'
-        else .type <- 'simple'
-      } else {
-        .type <- 'methods'
-        if (length(models) >= nc) .type <- 'methods'
-        else .type <- 'simple'
-      }
-    }
+  if (strategy=='auto') {
+    sizes <- c(species=length(unique(tasks$species)),method=length(unique(tasks$method)),
+               replicate=length(unique(stats::na.omit(tasks$replicationID))))
+    if (max(sizes)<ncore) strategy <- 'simple'
+    else strategy <- names(sizes)[which.max(sizes)]
+  }
+  key <- switch(strategy,species=tasks$species,method=tasks$method,
+                replicate=tasks$replicationID,simple=tasks$modelID,
+                stop('Unknown fitting strategy.'))
+  split(tasks$modelID,factor(key,levels=unique(key)))
+}
+#---------
+.modelSeed <- function(seed,sp,method,run,stage) {
+  if (is.null(seed)) return(invisible(NULL))
+  key <- paste(sp,method,run,stage,sep='\r')
+  for (i in utf8ToInt(enc2utf8(key))) seed <- (131 * as.numeric(seed) + i) %% 2147483647
+  set.seed(as.integer(seed))
+}
+#----
+# A model and its partitions share a fitted object, never row-specific arguments.
+.fitModel <- function(mID,method,sp,fit,fit.par,pred,pred.par,rID,n,dt,w) {
+  .old <- options(warn=-1)
+  on.exit(options(.old),add=TRUE)
+  mo <- new('.sdmCorModel',method=method,mID=mID,response=sp)
+  attr(mo,'predictSettings') <- w$arguments$overriden_settings$predict[[method]][[sp]]
+  dist <- w$setting@distribution[[sp]]
+  seed <- w$arguments$taskSeed
+  if (!is.null(seed) || !is.null(w$arguments$singleSeed)) {
+    old <- get0('.Random.seed',envir=.GlobalEnv,inherits=FALSE)
+    kind <- RNGkind()
+    on.exit({
+      if (!identical(kind,RNGkind())) do.call(RNGkind,as.list(kind))
+      if (is.null(old)) rm(list='.Random.seed',envir=.GlobalEnv)
+      else assign('.Random.seed',old,envir=.GlobalEnv)
+    },add=TRUE)
+    if (!identical(kind,w$arguments$rngKind)) do.call(RNGkind,as.list(w$arguments$rngKind))
+    if (!is.null(w$arguments$singleSeed)) assign('.Random.seed',w$arguments$singleSeed,envir=.GlobalEnv)
+  }
+  split <- length(w$replicates[[sp]]) > 0L
+  hasTest <- !is.null(w$test[[sp]])
+  if (split) {
+    part <- w$replicates[[sp]][[rID]]
+    index <- part$train
+    run <- rID
   } else {
-    if (length(species) >= length(models)) {
-      if (length(species) >= nc) .type <- 'species.noRun'
-      else .type <- 'simple.noRun'
-    } else {
-      if (length(models) >= nc) .type <- 'methods.noRun'
-      else .type <- 'simple.noRun'
+    index <- seq_len(nrow(dt))
+    run <- 0L
+  }
+  effort <- w$arguments$effort
+  ff <- w$frame
+  localFrame <- split && length(w$arguments$frames[[sp]]) > 0L
+  if (localFrame) {
+    ff <- w$arguments$frames[[sp]][[rID]]
+    if (inherits(ff,'try-error')) {
+      mo@errorLog[['fit']] <- ff
+      mo@object <- ff
+      return(mo)
+    }
+    attr(mo,'featureFrame') <- ff
+    rows <- w$getDataFrame(sp=sp)
+    dt <- cbind(rows[,sp,drop=FALSE],ff@featureGenerator(rows))
+    fit.par <- .frameArgs(fit.par,ff,names(dt))
+    pred.par <- .frameArgs(pred.par,ff,names(dt))
+  }
+  raw <- fit.par[['offset']]
+  if (!is.null(raw)) {
+    # Give glm a real offset column. Each split now predicts at its own row offsets.
+    dt$.sdmOffset <- raw
+    fit.par$offset <- NULL
+    attr(mo,'trainingOffset') <- TRUE
+  }
+  if (!is.null(effort) || !is.null(raw)) {
+    rhs <- setdiff(names(dt),c(sp,effort,'.sdmOffset'))
+    term <- if (is.null(raw)) paste0('offset(log(',effort,'))') else 'offset(.sdmOffset)'
+    fit.par$formula <- stats::reformulate(c(rhs,term),response=sp,env=asNamespace('stats'))
+  }
+  for (key in c('weights','case.weights')) {
+    if (!is.null(fit.par[[key]])) fit.par[[key]] <- fit.par[[key]][index]
+  }
+  fit.par[[n]] <- dt[index,,drop=FALSE]
+  .modelSeed(seed,sp,method,run,'fit')
+  mo@object <- try(fit(fit.par),silent=TRUE)
+  if (inherits(mo@object,'try-error')) {
+    mo@errorLog[['fit']] <- mo@object
+    return(mo)
+  }
+  if (method=='ranger' && dist=='binomial') attr(mo,'presenceClass') <- '1'
+  dtype <- pred.par[[2]]
+  pred.par[[1]] <- mo@object
+  # Scoring requires response-scale estimates even when the user requests link predictions.
+  if (identical(pred.par[['type']],'link') && method %in% c('glm','glmpoly','gam','glmnet','brt','mars'))
+    pred.par$type <- 'response'
+  sets <- list(training=index)
+  if (split) sets$test.dep <- part$test
+  if (hasTest) sets$test.indep <- seq_len(nrow(w$test[[sp]]$sdmDataFrame))
+  importance <- !any(tolower(w$setting@varImportance.methods) %in% c('false','none'))
+  vn <- setdiff(w$frame@predictors,effort)
+  nsim <- if (split && hasTest) 5 else 10
+  for (label in names(sets)) {
+    ii <- sets[[label]]
+    independent <- label == 'test.indep'
+    if (independent && localFrame) {
+      rows <- w$getDataFrame(train=FALSE,sp=sp,grp='test')
+      pred.par[[2]] <- cbind(rows[,sp,drop=FALSE],ff@featureGenerator(rows))
+    } else if (independent) pred.par[[2]] <- w$generateParams(list(dtype),sp,train=FALSE)[[1]]
+    else pred.par[[2]] <- dt[ii,,drop=FALSE]
+    ev <- try(evaluates(pred.par[[2]][,sp],pred(pred.par),distribution=dist),silent=TRUE)
+    if (inherits(ev,'try-error')) mo@errorLog[['evaluation']][[label]] <- ev
+    else mo@evaluation[[label]] <- ev
+  }
+  # One descriptive importance calculation per fit. Keep split evaluations
+  # separate and calculate partition-specific importance only on request.
+  if (importance && length(vn)) {
+    df <- w$getDataFrame(train=FALSE,sp=sp)
+    frame <- ff@featureGenerator
+    if (!is.null(raw)) frame <- function(x) {
+      z <- ff@featureGenerator(x)
+      z$.sdmOffset <- raw
+      z
+    }
+    # Keep the existing permutation stream for binomial and unsplit fits.
+    .modelSeed(seed,sp,method,run,'training')
+    vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim=nsim,.df=df,vn=vn,
+                      frame=frame,distribution=dist),silent=TRUE)
+    if (inherits(vi,'try-error')) mo@errorLog[['varImportance']][['pooled']] <- vi
+    else {
+      attr(vi,'partition') <- 'pooled'
+      mo@varImportance[['pooled']] <- vi
     }
   }
-  list(type=.type,tasks=o)
-}
-
-#################
-
-.fit_and_3evals <- function(mID,method,sp,fit,fit.par,pred,pred.par,rID,n,dt,w) {
-  # fit +  3 evaluations: training +  both dependent and independent tests!
-  # n is the name of data argument
-  options(warn=-1)
-  mo <- new('.sdmCorModel',method=method,mID=mID,response=sp)
-  
-  fit.par[[n]] <- dt[w$replicates[[sp]][[rID]][[2]],]
-  
-  mo@object <- try(fit(fit.par),silent=TRUE)
-  dtype <- pred.par[[2]]
-  if (!inherits(mo@object, "try-error")) {
-    pred.par[[1]] <-mo@object
-    pred.par[[2]] <- fit.par[[n]]
-    ev <- try(evaluates(fit.par[[n]][,sp],pred(pred.par),distribution=w$setting@distribution[sp]),silent=TRUE)
-    if (!inherits(ev, "try-error")) mo@evaluation[['training']] <- ev
-    else mo@errorLog[['evaluation']][['training']] <- ev
-    
-    vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim = 5,.df=w$getDataFrame(train=FALSE),vn=w$frame@predictors,frame=w$frame@featureGenerator),silent=TRUE)
-    if (!inherits(vi, "try-error")) mo@varImportance[['training']] <- vi
-    else mo@errorLog[['varImportance']][['training']] <- vi
-    
-    
-    pred.par[[2]] <- dt[w$replicates[[sp]][[rID]][[3]],]
-    ev <- try(evaluates(pred.par[[2]][,sp],pred(pred.par),distribution=w$setting@distribution[sp]),silent=TRUE)
-    if (!inherits(ev, "try-error")) mo@evaluation[['test.dep']] <- ev
-    else mo@errorLog[['evaluation']][['test.dep']] <- ev
-    
-    # varImp for all data is done (should be fixed to avoid copying the same vi to 3 slots (training, test.dep, and test.indep)!)
-    #vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim = 5),silent=TRUE)
-    if (!inherits(vi, "try-error")) mo@varImportance[['test.dep']] <- vi
-    else mo@errorLog[['varImportance']][['test.dep']] <- vi
-    
-    
-    pred.par[[2]] <- w$generateParams(list(dtype),sp,train=FALSE)[[1]]
-    ev <- try(evaluates(pred.par[[2]][,sp],pred(pred.par),distribution=w$setting@distribution[sp]),silent=TRUE)
-    if (!inherits(ev, "try-error")) mo@evaluation[['test.indep']] <- ev
-    else mo@errorLog[['evaluation']][['test.indep']] <- ev
-    
-    #vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim = 5,.df=w$getDataFrame(),vn=w$frame@predictors,frame=w$frame@featureGenerator),silent=TRUE)
-    if (!inherits(vi, "try-error")) mo@varImportance[['test.indep']] <- vi
-    else mo@errorLog[['varImportance']][['test.indep']] <- vi
-  } else mo@errorLog[['fit']] <- mo@object
-  options(warn=0)
   mo
 }
-#-----------
-
-.fit_and_2evals_indep <- function(mID,method,sp,fit,fit.par,pred,pred.par,n,dt=dt,rID=NULL,w) {
-  # fit +  2 evaluations: training +  independent tests!
-  # n is the name of data argument (rID is not used, just to make it consistent with the other methods!)
-  options(warn=-1)
-  mo <- new('.sdmCorModel',method=method,mID=mID,response=sp)
-  
-  fit.par[[n]] <- dt
-  
-  mo@object <- try(fit(fit.par),silent=TRUE)
-  dtype <- pred.par[[2]]
-  if (!inherits(mo@object, "try-error")) {
-    pred.par[[1]] <-mo@object
-    pred.par[[2]] <- dt
-    ev <- try(evaluates(dt[,sp],pred(pred.par),distribution=w$setting@distribution[sp]),silent=TRUE)
-    if (!inherits(ev, "try-error")) mo@evaluation[['training']] <- ev
-    else mo@errorLog[['evaluation']][['training']] <- ev
-    
-    vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim = 10,.df=w$getDataFrame(train=FALSE),vn=w$frame@predictors,frame=w$frame@featureGenerator),silent=TRUE)
-    if (!inherits(vi, "try-error")) mo@varImportance[['training']] <- vi
-    else mo@errorLog[['varImportance']][['training']] <- vi
-    
-    
-    pred.par[[2]] <- w$generateParams(list(dtype),sp,train=FALSE)[[1]]
-    ev <- try(evaluates(pred.par[[2]][,sp],pred(pred.par),distribution=w$setting@distribution[sp]),silent=TRUE)
-    if (!inherits(ev, "try-error")) mo@evaluation[['test.indep']] <- ev
-    else mo@errorLog[['evaluation']][['test.indep']] <- ev
-    
-    #vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim = 10),silent=TRUE)
-    if (!inherits(vi, "try-error")) mo@varImportance[['test.indep']] <- vi
-    else mo@errorLog[['varImportance']][['test.indep']] <- vi
-    
-  } else mo@errorLog[['fit']] <- mo@object
-  options(warn=0)
-  mo
-}
-#--------
-.fit_and_2evals_dep  <- function (mID,method,sp,fit,fit.par,pred,pred.par,rID,n,dt=dt,w) {
-  # fit +  2 evaluations: training +  dependent tests!
-  # n is the name of data argument
-  options(warn=-1)
-  mo <- new('.sdmCorModel',method=method,mID=mID,response=sp)
-  
-  fit.par[[n]] <- dt[w$replicates[[sp]][[rID]][[2]],]
-  
-  mo@object <- try(fit(fit.par),silent=TRUE)
-  if (!inherits(mo@object, "try-error")) {
-    pred.par[[1]] <-mo@object
-    pred.par[[2]] <- fit.par[[n]]
-    ev <- try(evaluates(fit.par[[n]][,sp],pred(pred.par),distribution=w$setting@distribution[sp]),silent=TRUE)
-    if (!inherits(ev, "try-error")) mo@evaluation[['training']] <- ev
-    else mo@errorLog[['evaluation']][['training']] <- ev
-    
-    vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim = 10,.df=w$getDataFrame(train=FALSE),vn=w$frame@predictors,frame=w$frame@featureGenerator),silent=TRUE)
-    if (!inherits(vi, "try-error")) mo@varImportance[['training']] <- vi
-    else mo@errorLog[['varImportance']][['training']] <- vi
-    
-    
-    pred.par[[2]] <- dt[w$replicates[[sp]][[rID]][[3]],]
-    ev <- try(evaluates(pred.par[[2]][,sp],pred(pred.par),distribution=w$setting@distribution[sp]),silent=TRUE)
-    if (!inherits(ev, "try-error")) mo@evaluation[['test.dep']] <- ev
-    else mo@errorLog[['evaluation']][['test.dep']] <- ev
-    
-    #vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim = 10),silent=TRUE)
-    if (!inherits(vi, "try-error")) mo@varImportance[['test.dep']] <- vi
-    else mo@errorLog[['varImportance']][['test.dep']] <- vi
-    
-  } else mo@errorLog[['fit']] <- mo@object
-  options(warn=0)
-  mo
-}
-#----------
-.fit_and_1eval <- function(mID,method,sp,fit,fit.par,pred,pred.par,n,dt=dt,rID=NULL,w) {
-  # fit4: when no test is available (evaluation would be only on training data)
-  options(warn=-1)
-  mo <- new('.sdmCorModel',method=method,mID=mID,response=sp)
-  
-  fit.par[[n]] <- dt
-  
-  mo@object <- try(fit(fit.par),silent=TRUE)
-  if (!inherits(mo@object, "try-error")) {
-    pred.par[[1]] <-mo@object
-    pred.par[[2]] <- dt
-    ev <- try(evaluates(dt[,sp],pred(pred.par),distribution=w$setting@distribution[sp]),silent=TRUE)
-    if (!inherits(ev, "try-error")) mo@evaluation[['training']] <- ev
-    else mo@errorLog[['evaluation']][['training']] <- ev
-    
-    vi <- try(._varImp(pred.par,pred=pred,sp=sp,nsim = 10,.df=w$getDataFrame(train=FALSE),vn=w$frame@predictors,frame=w$frame@featureGenerator),silent=TRUE)
-    if (!inherits(vi, "try-error")) mo@varImportance[['training']] <- vi
-    else mo@errorLog[['varImportance']][['training']] <- vi
-    
-  } else mo@errorLog[['fit']] <- mo@object
-  options(warn=0)
-  mo
-}
+# Retain the internal entry points used by existing workloads.
+.fit_and_1eval <- .fit_and_2evals_dep <- .fit_and_2evals_indep <- .fit_and_3evals <- .fitModel
 #------------
 
-.fitSimpleLapply <- function(id, .Fun,w, cl,...) {
-  # it works inside the .fit function given the workload (w), and some objects (e.g., .tasks) generated there!
-  mID <- w$tasks[id,1]
-  sp <- w$tasks[id,2]
-  x <- w$tasks[id,3]
-  f <- w$funs$fit[[x]]
-  f.par <- w$getFitArgs(sp,x)
-  n <- w$dataObject.names[[x]][['fit']]
-  dt <- w$generateParams(f.par[n],sp)[[1]]
-  p <- w$funs$predict[[x]]
-  p.par <- w$getPredictArgs(sp,x)
-  rID <- w$tasks[id,5]
-  .Fun(mID=mID,sp = sp,method = x,fit = f,fit.par = f.par,pred = p,pred.par = p.par,rID = rID,n = n,dt=dt,w=w)
-}
-
-
-
-.fitLapply <- function(sp, .Fun, .l1=lapply, .l2=lapply,w,cl, ...) {
-  # it works inside the .fit function given the workload (w), and some objects (e.g., .tasks) generated there!
-  r <- w$tasks[[sp]]
-  .m <- names(r)
-  names(.m) <- .m
-  .l1(X=.m, FUN=function(x,...) {
-    .r <- r[[x]]
-    f <- w$funs$fit[[x]]
-    f.par <- w$getFitArgs(sp,x)
-    n <- w$dataObject.names[[x]][['fit']]
-    dt <- w$generateParams(f.par[n],sp)[[1]]
-    p <- w$funs$predict[[x]]
-    p.par <- w$getPredictArgs(sp,x)
-    IDs <- as.list(.r[,c(1,5)])
-    id <- seq_along(IDs$modelID)
-    names(id) <- IDs$modelID
-    
-    .l2(X=id,FUN=function(i,...) {
-      .Fun(mID=IDs$modelID[i],sp = sp,method = x,fit = f,fit.par = f.par,pred = p,pred.par = p.par,rID = IDs$replicationID[i],n = n,dt=dt,w=w)
-    },f=f,f.par=f.par,p.par=p.par,n=n,IDs=IDs,dt=dt,w=w,...)
-  },w=w,cl=cl)
-}
-
-
-.fitlapply <- function(sp, .Fun, w, ...) { # the same as .fitLapply, but .l1 and .l2 are both lapply, so removed,
-  # it works inside the .fit function given the workload (w), and some objects (e.g., .tasks) generated there!
-  r <- w$tasks[[sp]]
-  .m <- names(r)
-  names(.m) <- .m
-  lapply(X=.m, FUN=function(x,...) {
-    .r <- r[[x]]
-    f <- w$funs$fit[[x]]
-    f.par <- w$getFitArgs(sp,x)
-    n <- w$dataObject.names[[x]][['fit']]
-    dt <- w$generateParams(f.par[n],sp)[[1]]
-    p <- w$funs$predict[[x]]
-    p.par <- w$getPredictArgs(sp,x)
-    IDs <- as.list(.r[,c(1,5)])
-    id <- seq_along(IDs$modelID)
-    names(id) <- IDs$modelID
-    
-    lapply(X=id,FUN=function(i,...) {
-      .Fun(mID=IDs$modelID[i],sp = sp,method = x,fit = f,fit.par = f.par,pred = p,pred.par = p.par,rID = IDs$replicationID[i],n = n,dt=dt,w=w)
-    },f=f,f.par=f.par,p.par=p.par,n=n,IDs=IDs,dt=dt,w=w,...)
-  },w=w)
+# Keep a separate directory for each call. Numeric names do not depend on
+# species labels, and immutable keys travel with subsets and renumbered fits.
+.modelDirectory <- function(filename) {
+  if (!is.character(filename) || length(filename)!=1L || is.na(filename) ||
+      !nzchar(trimws(filename)) || !dir.exists(filename))
+    stop('For disk-backed fitting, filename must be an existing directory. Use write.sdm to save a single file.')
+  store <- tempfile('sdm-',tmpdir=normalizePath(filename,mustWork=TRUE))
+  if (!dir.create(store,showWarnings=FALSE)) stop('Cannot create a model directory in ',filename)
+  store
 }
 #---------
-
-###############
-.parLapply <- function(X, FUN, cl, ...) {
-  parLapply(cl=cl,X=X,fun=FUN,...)
-}
-#--------
-.feLapply <- function(X, FUN,cl=NULL,...) {
-  # wrapper to foreach (cl is not used, just to make it consistent with the other functions!)
-  xx <- eval(expression({foreach(i=X,.errorhandling='pass') %dopar% FUN(i,...)}))
-  if (!is.null(names(X))) names(xx) <- names(X)
-  xx
+.storeModel <- function(model,store,compress) {
+  if (is.null(model@object) || inherits(model@object,'try-error')) return(model)
+  file <- file.path(store,paste0('m_',model@mID,'.rds'))
+  key <- paste(basename(store),model@mID,sep='/')
+  saveRDS(list(key=key,fit=model@object),file,compress=compress)
+  model@object <- structure(list(file=file,key=key),class='.sdmDiskModel')
+  model
 }
 #---------
-.fuLapply <- function(X, FUN,cl=NULL,...) {
-  # wrapper to future_lapply (cl is not used, just to make it consistent with the other functions!)
-  xx <- eval(expression({future_lapply(X=X,FUN=FUN,future.seed = TRUE,...)}))
-  if (!is.null(names(X))) names(xx) <- names(X)
-  xx
+# Reuse arguments while successive models in a group share the same inputs.
+.fitGroup <- function(ids,w,store=NULL,compress=TRUE) {
+  out <- vector('list',length(ids))
+  sp <- method <- NULL
+  for (j in seq_along(ids)) {
+    i <- ids[j]
+    if (!identical(sp,w$tasks$species[i]) || !identical(method,w$tasks$method[i])) {
+      sp <- w$tasks$species[i]
+      method <- w$tasks$method[i]
+      f <- w$getFitArgs(sp,method)
+      n <- w$dataObject.names[[method]][['fit']]
+      dt <- w$generateParams(f[n],sp)[[1]]
+      p <- w$getPredictArgs(sp,method)
+    }
+    out[[j]] <- .fitModel(i,method,sp,w$funs$fit[[method]],f,w$funs$predict[[method]],p,
+                          w$tasks$replicationID[i],n,dt,w)
+    if (!is.null(store) && dir.exists(store))
+      out[[j]] <- .storeModel(out[[j]],store,compress)
+  }
+  out
 }
-#-----
-.Lapply <- function(X, FUN, ...) {
-  # wrapper to lapply (cl is not used, just to make it consistent with the other functions!)
-  lapply(X, FUN, ...)
+#---------
+# Resolve packages on the controller. A custom method's closures travel with
+# the workload and need not be registered by name in a fresh R process.
+.workerLoad <- function(pkgs) {
+  if (!all(.loadLib(pkgs))) stop('Some method dependencies could not be loaded on the worker.')
+  TRUE
 }
-
-
+#---------
+.workerPool <- function(p,methods) {
+  if (is.null(p) || (p@ncore<=1 && is.null(p@cl) && is.null(p@hosts))) return(NULL)
+  pkgs <- .methodPackages(methods)
+  opt <- .workerOptions(p)
+  engine <- p@method
+  if (engine=='foreach') {
+    if (requireNamespace('foreach',quietly=TRUE) && foreach::getDoParRegistered() &&
+        is.null(p@cl) && is.null(p@hosts)) {
+      n <- foreach::getDoParWorkers()
+      if (n!=p@ncore) warning('Using the ',n,' workers of the registered foreach backend.')
+      return(list(method='foreach',ncore=n,pkgs=pkgs,options=opt,close=function() NULL))
+    }
+    warning('Use a registered foreach backend without cluster or hosts. Using parallel workers instead.')
+    engine <- 'parallel'
+  }
+  if (engine=='future') {
+    if (!requireNamespace('future',quietly=TRUE)) {
+      warning('The future package is unavailable. Using parallel workers instead.')
+      engine <- 'parallel'
+    } else if (!inherits(future::plan(),'sequential')) {
+      # Replacing a running multisession plan can stop its existing workers.
+      if (is.null(p@cl) && is.null(p@hosts)) {
+        n <- min(p@ncore,future::nbrOfWorkers())
+        if (n<p@ncore) warning('The active future plan provides only ',n,' workers.')
+        return(list(method='future',ncore=n,pkgs=pkgs,options=opt,close=function() NULL))
+      }
+      warning('Keeping the active future plan and using parallel on the supplied cluster or hosts.')
+      engine <- 'parallel'
+    }
+  }
+  cl <- p@cl
+  own <- is.null(cl)
+  old <- NULL
+  close <- function() {
+    if (own && !is.null(cl)) on.exit(stopCluster(cl),add=TRUE)
+    if (!is.null(old)) future::plan(old)
+  }
+  # Handle failures during setup as well as later failures in a worker.
+  on.exit(close())
+  fork <- own && is.null(p@hosts) && isTRUE(p@fork) && !.is.windows() && !'maxent' %in% methods
+  if (fork && .forkConflict()) {
+    warning('Using PSOCK because this session is interactive, embedded or has loaded rJava.',call.=FALSE)
+    fork <- FALSE
+  }
+  if (own) {
+    if (!is.null(p@hosts)) cl <- makePSOCKcluster(p@hosts)
+    else if (fork) cl <- makeForkCluster(p@ncore)
+    else cl <- makePSOCKcluster(p@ncore)
+  }
+  if (opt$report) message('Using ',length(cl),if (!own) ' supplied' else if (fork) ' fork' else ' PSOCK',' workers.')
+  info <- .checkPool(cl,pkgs,opt)
+  if (engine=='future') {
+    old <- future::plan('list')
+    future::plan(future::cluster,workers=cl,persistent=TRUE,.cleanup=FALSE)
+  }
+  out <- list(method=engine,ncore=length(cl),cl=cl,close=close,pkgs=NULL,
+              fork=fork,info=info,options=opt,allowance=.workerAllowance(info))
+  on.exit(NULL)
+  out
+}
+#---------
+.futureGroup <- function(values,fn,args,pkgs) {
+  if (length(pkgs)) .workerLoad(pkgs)
+  do.call(lapply,c(list(values,fn),args))
+}
+#---------
+.workerApply <- function(pool,X,FUN,...) {
+  if (is.null(pool) || !length(X)) return(lapply(X,FUN,...))
+  args <- list(...)
+  pkgs <- pool$pkgs
+  values <- fn <- NULL
+  if (pool$method=='future') {
+    # Persist the caller's worker workspace. Resolve outstanding tasks even
+    # if one task fails, before a cluster is released or handed back.
+    parts <- parallel::splitIndices(length(X),min(pool$ncore,length(X)))
+    jobs <- list()
+    on.exit(for (job in jobs) try(future::value(job),silent=TRUE))
+    for (j in seq_along(parts)) {
+      inputs <- list(.workerLoad=.workerLoad,pkgs=pkgs,values=X[parts[[j]]],fn=FUN,args=args)
+      jobs[[j]] <- future::future(.futureGroup(values,fn,args,pkgs),
+                                  globals=c(inputs,list(.futureGroup=.futureGroup)),seed=TRUE,persistent=TRUE)
+    }
+    out <- vector('list',length(X))
+    for (j in seq_along(parts)) out[parts[[j]]] <- future::value(jobs[[j]])
+    on.exit(NULL)
+    return(out)
+  }
+  if (pool$method=='foreach') {
+    i <- NULL
+    return(foreach::'%dopar%'(foreach::foreach(i=X),{
+      .workerLoad(pkgs)
+      do.call(FUN,c(list(i),args))
+    }))
+  }
+  parLapply(pool$cl,X,FUN,...)
+}
+#---------
 .memory_used <- function () {
   # report the memory used by R objects in the session (based on the mem_used function in pryr)
   sum(gc()[, 1] * c(8L * .Machine$sizeof.pointer, 8))  / (1024*1024)
@@ -990,13 +972,13 @@ setMethod('sdm', signature(formula='sdmdata',data='.sdmCorSetting',methods='ANY'
       runs <- NULL
       n.total <- length(models)*length(species)
     } else {
-      runs <- 1:length(woL$replicates[[1]])
+      runs <- seq_len(max(lengths(woL$replicates[species])))
       n.total <- length(models)*length(species)*length(runs)
     }
   } else {
     if (is.null(runs)) n.total <- length(models)*length(species)
     else {
-      runs <- runs[runs %in% c(1:length(woL$replicates[[1]]))]
+      runs <- intersect(runs,seq_len(max(lengths(woL$replicates[species]))))
       if (length(runs) == 0) stop('all the specified runs index do not exist in the replications')
       n.total <- length(models)*length(species)*length(runs)
     }
@@ -1020,217 +1002,101 @@ setMethod('sdm', signature(formula='sdmdata',data='.sdmCorSetting',methods='ANY'
   
   if (!is.null(runs)) {
     .run.info[,c(5,3,2)] <- expand.grid(runs,models,species)
-    .run.info[,4] <- rep(unlist(lapply(woL$replicates[[1]],function(x) x$method)),length.out=n.total)
+    # A rare species can have fewer viable folds than the other species.
+    for (sp in species) {
+      rows <- which(.run.info$species == sp)
+      types <- vapply(woL$replicates[[sp]],function(x) x$method,character(1))
+      .run.info$replication[rows] <- types[.run.info$replicationID[rows]]
+    }
+    .run.info <- .run.info[!is.na(.run.info$replication),,drop=FALSE]
+    n.total <- nrow(.run.info)
+    rownames(.run.info) <- NULL
+    .run.info$modelID <- seq_len(n.total)
   } else {
     .run.info[,3:2] <- expand.grid(models,species)
   }
-  sm <- new('sdmModels',replicates=woL$replicates,data=woL$data,setting=woL$setting,recordIDs=woL$recordIDs,run.info=.run.info)
-  #--------- RUN....:
-  
-  
-  .memo <- NULL
-  # if (.require("mraster")) {
-  #   .memo <- eval(expression({memory(session=TRUE,echo=FALSE)}))
-  #   if (is.numeric(.memo)) {
-  #     .wf <- eval(parse(text = "mraster:::.change_unit(utils::object.size(woL$data@features)*150,'B','M')[[1]]")) # guessing the size of modelObj
-  #     .mf <- floor(0.75 * ( .memo[2] /  .wf) )[[1]] # how many modelObj fits into 75% of the available memory!
-  #     if (nrow(.run.info) > .mf) .ch <- ceiling(nrow(.run.info) / .mf)
-  #     else .ch <- NULL
-  #   } else .ch <- NULL 
-  #   
-  # } else {
-  #   if (!is.null(filename)) warning('the package mraster is not installed (use installAll() to get it installed); this package helps when the output object size is big!')
-  #   .ch <- NULL
-  # }
-  .ch <- NULL # temporary:=> until the mraster package is fixed and the above lines are modified based on!
-  
-  if (is.null(filename) && !is.null(.ch)) {
-    #if (nrow(.run.info) > floor(.memo[1] / .wf)[[1]])
-    if (.ch > 20) warning('It seems that the output of sdm would be a big object, and therefore, it may cause the error that it does not fit in the memory!\nYou can specify a filename to avoid the error!')
-    .ch <- NULL
-  }
-  
-  .tasks <- .getRunTaskTable(.run.info,species,models,runs,nc=nc)
-  .tasks.type <- .tasks[[1]]
-  if (.tasks.type %in% c('simple','simple.noRun')) {
-    .tasks <- .run.info
-    .tasks$species <- as.character(.tasks$species)
-    .tasks$method <- as.character(.tasks$method)
-  } else .tasks <- .tasks[[2]]
-  
-  if (!is.null(filename) && !is.null(.ch)) {
-    if (grepl('.noRun',.tasks.type)) .tasks.type <- 'simple.noRun'
-    else .tasks.type <- 'simple'
-    .tasks <- .run.info
-  }
-  
-  if (.tasks.type %in% c('species','runs','methods','simple')) {
-    if (hasTest) .fun <- .fit_and_3evals
-    else .fun <- .fit_and_2evals_dep
-  } else if (.tasks.type %in% c('species.noRun','methods.noRun','simple.noRun')) {
-    if (hasTest) .fun <- .fit_and_2evals_indep
-    else .fun <- .fit_and_1eval
-  }
-  #----------
-  cl <- NULL
-  woL$tasks <- .tasks
-  
-  if (nc > 1) {
-    #####################
-    .require('parallel')
-    
-    if (.parMethod == 'future') {
-      if (!.require('future.apply')) {
-        warning('To use "future" as the parallel method, packages of "future" and "future.apply" are needed but they are not available, so the method is changed to "parallel"')
-        .parMethod <- "parallel"
-      }
-    } else if (.parMethod == 'foreach') {
-      if (!.require('foreach')) {
-        warning('To use "foreach" as the parallel method, the "foreach" package is needed but it is not available, so the method is changed to "parallel"')
-        .parMethod <- "parallel"
-      }
-    }
-    #----
-    if (.parMethod == 'future') {
-      if (.fork) {
-        .eval('plan(multicore,workers=nc,gc=TRUE)',environment())
-      } else {
-        .eval('plan(multisession,workers=nc,gc=TRUE)',environment())
-      }
-      .lapply <- .fuLapply
-    } else {
-      if (.fork) {
-        cl <- makeForkCluster(nc)
-        .lapply <- .parLapply
-      } else {
-        if (!is.null(.hostnames)) {
-          cl <- try(makePSOCKcluster(.hostnames),silent = TRUE)
-          if (inherits(cl,'try-error')) {
-            cat('\n Error in connecting to remote servers:' ,print(cl))
-            cat('\n cores on the local machine is considered!')
-            if (nc == 1) {
-              nc <- length(which(.hostnames == 'localhost'))
-              nc <- max(nc,1)
-              #if (nc > detectCores()) nc <- detectCores()
-              cl <- makePSOCKcluster(nc)
-            }
-          }
-        } else cl <- makePSOCKcluster(nc) # I should work more on providing the hostnames (on windows the connection needs to be through plink or PUTTY...)
-        #--------
-        clusterExport(cl,c('woL','.Lapply','.fun','.tasks','.fitLapply','.fitSimpleLapply','.fitlapply'),envir = environment())
-        .w <- try(clusterEvalQ(cl,{
-          library(sdm)
-          sdm:::.addMethods()
-          sdm:::.pkgLoad(woL$setting@methods)
-        }),silent = TRUE)
-        
-        if (inherits(.w,'try-error')) {
-          nc <- 1
-          stopCluster(cl)
-          warning('for some reasons, the clusters (for parallel processing) are not working!')
-          cat('\n ncore is changed to 1!')
-          .lapply <- .Lapply
-        } else .lapply <- .parLapply
-      }
-      #---
-      if (.parMethod == 'foreach' && .require('foreach') && (.require('doParallel') | .eval('getDoParRegistered()',environment()))) {
-        .lapply <- .feLapply
-        if (!.eval('getDoParRegistered()',environment())) {
-          eval(expression({registerDoParallel(cl,nc)}))
-        }
-        
-        if (eval(expression({getDoParWorkers() != nc}))) {
-          eval(expression({warning(paste0('the number of workers registered for the foreach backend parallelisation is :',getDoParWorkers(),', which is different than the n.cores specified in the function! (n.cores is changed to this number)'))}))
-          eval(expression({nc <- getDoParWorkers()}))
-        }
-      }
-    }
-  } else .lapply <- .Lapply
-  #-------
-  names(species) <- species
-  
-  if (is.null(.ch)) {
-    if (.tasks.type %in% c('species','species.noRun')) {
-      .mo <- .lapply(species, function(x,...) .fitlapply(x,...),.Fun=.fun,w=woL,cl=cl)
-    } else if (.tasks.type == 'runs') {
-      .mo <- lapply(species, function(x,...) .fitLapply(x,...),.Fun=.fun,.l1=lapply,.l2=.lapply,w=woL,cl=cl)
-    } else if (.tasks.type %in% c('methods','methods.noRun')) {
-      .mo <- lapply(species, function(x,...) .fitLapply(x,...),.Fun=.fun,.l1=.lapply,.l2=lapply,w=woL,cl=cl)
-    } else if (.tasks.type %in% c('simple','simple.noRun')) {
-      .w <- .lapply(.tasks$modelID, function(id, ...) .fitSimpleLapply(id,...), .Fun=.fun,w=woL, cl=cl)
-      .mo <- vector('list',length=length(species))
-      names(.mo) <- species
-      .ww <- vector('list',length=length(models))
-      names(.ww) <- models
-      for (sp in species) {
-        .mo[[sp]] <- .ww
-        for (.wm in models) {
-          .mo[[sp]][[.wm]] <- list()
-          .www <- which(.tasks$species == sp & .tasks$method == .wm)
-          for (i in .www) {
-            .mo[[sp]][[.wm]][[as.character(.tasks$modelID[i])]] <- .w[[i]]
-          }
-        }
-      }
-      rm (.w, .ww, .www, .wm, sp, i); gc()
-    }
-    #------
-    if (!is.null(filename)) {
-      for (sp in species) {
-        for (.wm in models) {
-          .w <- names(.mo[[sp]][[.wm]])
-          for (n in .w) {
-            .n <- paste0('m_',n,'_',sp,'_',.wm,'.sdm')
-            saveRDS(.mo[[sp]][[.wm]][[n]],paste0(filename,'/',.n),compress=compress)
-            .mo[[sp]][[.wm]][[n]] <- .n
-          }
-        }
-      }
-    }
-  } else {
-    .mo <- vector('list',length=length(species))
-    names(.mo) <- species
-    .ww <- vector('list',length=length(models))
-    names(.ww) <- models
+  # A method may be appropriate for only some of the responses.
+  if (length(unique(woL$setting@distribution[species])) > 1L) {
+    keep <- rep(TRUE,n.total)
     for (sp in species) {
-      .mo[[sp]] <- .ww
-      for (.wm in models) {
-        .mo[[sp]][[.wm]] <- list()
-      }
+      m <- .methodsForDistribution(models,woL$setting@distribution[[sp]])
+      keep[.run.info$species == sp & !.run.info$method %in% m] <- FALSE
     }
-    
-    .w <- ceiling(nrow(.tasks) / .ch)
-    .idList <- c()
-    for (i in 1:(.ch-1)) {
-      .idList[[i]] <- .tasks$modelID[(i-1)*.w + 1:.w]
+    if (any(!keep)) {
+      .run.info <- .run.info[keep,,drop=FALSE]
+      rownames(.run.info) <- NULL
+      n.total <- nrow(.run.info)
+      .run.info$modelID <- seq_len(n.total)
     }
-    i <- i+1
-    .idList[[i]] <- .tasks$modelID[((i-1)*.w + 1):nrow(.run.info)]
-    
-    for (i in 1:length(.idList)) {
-      .w <- .lapply(.idList[[i]], function(id, ...) .fitSimpleLapply(id,...), .Fun=.fun,w=woL, cl=cl)
-      for (j in seq_along(.idList[[i]])) {
-        .wid <-  which(.tasks$modelID == .idList[[i]][j])
-        sp <- .tasks$species[.wid]
-        .wm <- .tasks$method[.wid]
-        n <- as.character(.tasks$modelID[.wid])
-        .n <- paste0('m_',n,'_',sp,'_',.wm,'.sdm')
-        saveRDS(.w[[j]],paste0(filename,'/',.n),compress=compress)
-        .mo[[sp]][[.wm]][[n]] <- .n
-      }
-      rm (.w); gc()
-    }
-    rm (.wid, .wm, sp, i, j, .idList); gc()
   }
-  #----------
-  
-  try(stopCluster(cl),silent = TRUE)
+  p <- woL$setting@parallelSetting
+  p@ncore <- nc
+  if (length(.parMethod)) p@method <- .parMethod
+  if (length(.fork)) p@fork <- .fork
+  p@hosts <- .hostnames
+  # Live connections belong to the caller, never to the saved models.
+  woL$setting@parallelSetting@cl <- NULL
+  sm <- new('sdmModels',replicates=woL$replicates,data=woL$data,setting=woL$setting,
+            recordIDs=woL$recordIDs,run.info=.run.info)
+
+  woL$tasks <- .run.info
+  woL$tasks$species <- as.character(.run.info$species)
+  woL$tasks$method <- as.character(.run.info$method)
+  groups <- .fitGroups(woL$tasks,p@strategy,nc)
+  # Keep the original one-fit stream. Seed multiple fits independently of
+  # their order, including when a worker uses a different RNG kind.
+  if (is.numeric(woL$setting@seed)) {
+    if (n.total>1) woL$arguments$taskSeed <- woL$setting@seed[1]
+    else if (is.null(woL$arguments$taskSeed) && (nc>1 || !is.null(p@cl) || !is.null(p@hosts)))
+      woL$arguments$singleSeed <- get('.Random.seed',envir=.GlobalEnv)
+  } else if (nc>1 && is.null(woL$arguments$taskSeed)) woL$arguments$taskSeed <- sample.int(2147483646L,1)
+  woL$arguments$rngKind <- RNGkind()
+
+  store <- NULL
+  if (!is.null(filename)) {
+    store <- .modelDirectory(filename)
+    complete <- FALSE
+    on.exit(if (!complete) unlink(store,recursive=TRUE,expand=FALSE),add=TRUE)
+  }
+  pool <- .workerPool(p,models)
+  if (!is.null(pool)) on.exit(pool$close(),add=TRUE)
+  results <- .fitTasks(pool,groups,woL,store,compress)
+  # Reassemble by model ID, regardless of task partition or completion order.
+  fits <- vector('list',n.total)
+  for (j in seq_along(groups)) fits[groups[[j]]] <- results[[j]]
+  .mo <- vector('list',length(species))
+  names(.mo) <- species
+  for (sp in species) {
+    .mo[[sp]] <- vector('list',length(models))
+    names(.mo[[sp]]) <- models
+    for (m in models) {
+      ids <- which(woL$tasks$species==sp & woL$tasks$method==m)
+      z <- fits[ids]
+      names(z) <- as.character(ids)
+      .mo[[sp]][[m]] <- z
+    }
+  }
+
   sm@models <- .mo
   
   #---- update the run.info with whether the fitting and evaluations were successfully done!
   for (i in sm@run.info[,1]) {
     o <- sm@models[[sm@run.info[i,2]]][[sm@run.info[i,3]]][[as.character(i)]]
+    # Workers without access to the destination return their fits in memory.
+    if (!is.null(store)) {
+      if (inherits(o@object,'.sdmDiskModel')) {
+        if (!file.exists(o@object$file)) stop('Cannot access the worker model file ',o@object$file)
+      } else {
+        sm@models[[sm@run.info[i,2]]][[sm@run.info[i,3]]][[as.character(i)]] <- .storeModel(o,store,compress)
+      }
+    }
     sm@run.info[i,6:9] <- c(!is.null(o@object) && !inherits(o@object,"try-error"),inherits(o@evaluation[['training']],"sdmEvaluate"),inherits(o@evaluation[['test.dep']],"sdmEvaluate"),inherits(o@evaluation[['test.indep']],"sdmEvaluate"))
+  }
+  sm <- .newDiagnostics(sm)
+  if (!is.null(store)) {
+    attr(sm,'modelFile') <- file.path(store,'models.sdm')
+    saveRDS(sm,attr(sm,'modelFile'),compress=compress)
+    complete <- TRUE
   }
   sm
 }

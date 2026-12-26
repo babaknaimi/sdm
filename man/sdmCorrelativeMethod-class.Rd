@@ -3,7 +3,8 @@
 \alias{sdmCorrelativeMethod-class}
 \title{sdmCorrelativeMethod class}
 \description{
-An S4 class representing sdm dataset
+An S4 class defining a modelling method. See \code{\link{add}} for
+registration, available method names and settings.
 }
 \section{Slots}{
 
@@ -12,11 +13,11 @@ An S4 class representing sdm dataset
 
 \item{\code{aliases}}{alternative names for the method}
 
-\item{\code{dataArgument.names}}{a list, keeps the name of data agruments in both fit and predict functions}
+\item{\code{dataArgument.names}}{a list containing the names of the data arguments in the fitting and prediction functions}
 
 \item{\code{packages}}{the required external packages by the method}
 
-\item{\code{modelTypes}}{specifies whether the model is presence-absence, presence-only, abundance, or multinomial}
+\item{\code{modelTypes}}{supported response types, including occurrence, abundance, continuous and nominal responses}
 
 \item{\code{fitParams}}{a list of parameters needed by the method}
 

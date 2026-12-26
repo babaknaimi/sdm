@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  August 2025
-# Version 2.7
+# Date (last update):  Dec. 2026
+# Version 3.4
 # Licence GPL v3
 #--------
 
@@ -40,6 +40,29 @@
 }
 
 
+# Count scores strictly below each cutoff. Ties belong to the positive class.
+# Sorting the scores within each class also handles arbitrary quantile cutoffs.
+.thresholdCounts <- function(o,p,th) {
+  below <- function(x) {
+    missing <- sum(is.na(x))
+    # Products of counts in MCC and Kappa can exceed the integer range.
+    n <- as.double(missing) + findInterval(th,sort(x),left.open=TRUE)
+    # With no presences the quantiles are NA and no prediction passes.
+    n[is.na(th)] <- length(x)
+    n
+  }
+  pos <- p[which(o==1)]
+  neg <- p[which(o==0)]
+  FN <- below(pos)
+  TN <- below(neg)
+  list(TP=length(pos)-FN,FP=length(neg)-TN,TN=TN,FN=FN)
+}
+#---------
+.thresholdStats <- function(o,p,th) {
+  x <- .thresholdCounts(o,p,th)
+  .evaluateCounts(x$TP,x$FP,x$TN,x$FN)
+}
+#---------
 .threshold <- function(o,p,th,stat=0) {
   if (missing(th)) th <- sort(unique(p))
   else th <- sort(unique(th))
@@ -48,12 +71,9 @@
                    'mcr','or','ommission','commission','prevalence','obsPrevalence')
   
   e[,1] <- th
-  for (i in seq_along(th)) {
-    w <- which(p >= th[i])
-    pt <- rep(0,length(p))
-    pt[w] <- 1
-    e[i,2:18] <- .evaluate.cmx(.cmx(o,pt))
-  }
+  q <- quantile(p[which(o==1)],probs=c(0.1,0.05,0.01,0),na.rm=TRUE)
+  scores <- .thresholdStats(o,p,c(th,q))
+  e[,2:18] <- scores[seq_along(th),,drop=FALSE]
   
   w <- which(is.na(e[,"ppv"]) | is.na(e[,'npv']))
   if (length(w) > 0) e <- e[-w,,drop=FALSE]
@@ -83,24 +103,18 @@
   # Max(MCC):
   w11 <- which.max(e[,"MCC"])
   
-  w <- which(o == 1)
-  q <- quantile(p[w],probs=c(0.1,0.05,0.01,0),na.rm=TRUE)
-  
   e2 <-matrix(nrow=length(q),ncol=18)
   colnames(e2) <- c('threshold','sensitivity','specificity','TSS','MCC','F1','Kappa','NMI','phi','ppv','npv','ccr',
                     'mcr','or','ommission','commission','prevalence','obsPrevalence')
   e2[,1] <- q
-  for (i in seq_along(q)) {
-    w <- which(p >= q[i])
-    pt <- rep(0,length(p))
-    pt[w] <- 1
-    e2[i,2:18] <- .evaluate.cmx(.cmx(o,pt))
-  }
+  e2[,2:18] <- scores[length(th)+seq_along(q),,drop=FALSE]
   
   th.criteria <- c("sp=se","max(se+sp)","min(cost)","minROCdist","max(kappa)","max(ppv+npv)","ppv=npv","max(NMI)","max(ccr)","prevalence","max(MCC)","P10","P5","P1","P0")
   
-  th <- e[c(w1,w2,w3,w4,w5,w6,w7,w8,w9,w10,w11),unique(c(1,stat+1))]
-  th2 <- e2[,unique(c(1,stat+1))]
+  # Retain row positions when an optimum is undefined, e.g. constant predictions.
+  ix <- vapply(list(w1,w2,w3,w4,w5,w6,w7,w8,w9,w10,w11),function(i) i[1],integer(1))
+  th <- e[ix,unique(c(1,stat+1)),drop=FALSE]
+  th2 <- e2[,unique(c(1,stat+1)),drop=FALSE]
   data.frame(criteria=th.criteria,round(rbind(th,th2),5))
 }
 
@@ -111,12 +125,9 @@
   colnames(e) <- c('threshold',stat)
   
   e[,1] <- th
-  for (i in seq_along(th)) {
-    w <- which(p >= th[i])
-    pt <- rep(0,length(p))
-    pt[w] <- 1
-    e[i,2] <- .evaluate.cmx(.cmx(o,pt))[stat]
-  }
+  z <- .thresholdStats(o,p,th)
+  j <- match(stat,colnames(z))
+  if (!is.na(j)) e[,2] <- z[,j]
   if (stat == 'ppv' | stat == 'npv') e <- e[which(!is.na(e[,stat])),]
   e
 }
@@ -148,12 +159,18 @@
 }
 #-------
 .deviance_poisson <- function(obs,pr,w=NULL) {
-  o <- ifelse(obs == 0, 0, (obs * log(obs/pr))) - (obs - pr)
-  if (!is.null(w) && length(w) == length(o)) {
-    w <- w / sum(w,na.rm=FALSE)
-    o <- o * w
+  if (length(obs) != length(pr)) stop('observed and predicted vectors should have the same length')
+  if (any(!is.finite(obs) | obs < 0)) stop('Poisson observations must be finite and non-negative.')
+  if (any(!is.finite(pr) | pr < 0)) {
+    warning('Poisson deviance is undefined for negative or non-finite predicted means.')
+    return(NA_real_)
   }
-  (-2 * sum(o)) / length(o)
+  # Zero observations contribute 2 * pr. Positive observations at pr=0 give Inf.
+  o <- pr - obs
+  w1 <- which(obs > 0)
+  o[w1] <- o[w1] + obs[w1] * log(obs[w1]/pr[w1])
+  if (!is.null(w)) return(2 * stats::weighted.mean(o,w))
+  2 * mean(o)
 }
 #---------
 .deviance_gaussian <- function(obs,pr,w=NULL) {
@@ -188,8 +205,11 @@
 #-------------
 
 .evaluate.cmx <- function(cmx) {
-  TP<-cmx[1,1];FP<-cmx[1,2];TN<-cmx[2,2];FN<-cmx[2,1]
-  N <- sum(cmx)
+  .evaluateCounts(cmx[1,1],cmx[1,2],cmx[2,2],cmx[2,1])[1,]
+}
+#---------
+.evaluateCounts <- function(TP,FP,TN,FN) {
+  N <- TP + FP + TN + FN
   prev <- (TP+FN) / N
   pred.prev <- (TP + FP) / N
   ccr <- (TP + TN) / N
@@ -208,30 +228,36 @@
   
   mcc <- ((TP * TN) - (FP * FN)) / sqrt((TP + FP) * (TP + FN) * (TN + FP) * (TN + FN))
   f1s <- (2 * TP) / ((2*TP) + FP + FN)
-  v <- as.vector(cmx) ; pp <- apply(cmx,1,sum) ; op <- apply(cmx,2,sum)
-  v <- ifelse(v == 0,0.00001,v)
-  pp <- ifelse(pp == 0,0.00001,pp)
-  op <- ifelse(op == 0,0.00001,op)
-  NMI <- 1-((-sum(v*log(v)) + sum(pp*log(pp))) / (N*log(N) - sum(op*log(op))))
+  # Preserve the zero correction and summation order of the 2 by 2 table.
+  entropy <- function(x) {
+    x[x==0] <- 0.00001
+    rowSums(x*log(x))
+  }
+  v <- entropy(cbind(TP,FN,FP,TN))
+  pp <- entropy(cbind(TP+FP,FN+TN))
+  op <- entropy(cbind(TP+FN,FP+TN))
+  NMI <- 1-((-v+pp)/(N*log(N)-op))
   TSS <- sens+spec-1
   
-  return(round(c(sensitivity=sens,specificity=spec,TSS=TSS,MCC=mcc,F1=f1s,Kappa=Kappa,NMI=NMI,phi=phi,ppv=ppv,npv=npv,ccr=ccr,
+  return(round(cbind(sensitivity=sens,specificity=spec,TSS=TSS,MCC=mcc,F1=f1s,Kappa=Kappa,NMI=NMI,phi=phi,ppv=ppv,npv=npv,ccr=ccr,
                  mcr=mcr,or=or,ommission=ommission,commission=commission,predicted.prevalence=pred.prev,prevalence=prev),4))
 }
 #---- 
 #-----------
 .auc <- function(o,p) {
-  w1 <- which(o == 1)
-  w0 <- which(o == 0)
-  auc <- as.numeric(NA)
-  if (length(w1) > 0 & length(w0) > 0) {
-    auc <- as.vector(wilcox.test(p[w1], p[w0])$statistic)/(length(w1)*length(w0))
-  }
-  round(auc,3)
+  # Use the same complete pairs for the rank sum and the denominator.
+  w1 <- which(o == 1 & !is.na(p))
+  w0 <- which(o == 0 & !is.na(p))
+  if (!length(w1) || !length(w0)) return(NA_real_)
+  n <- as.double(length(w1))
+  r <- rank(p[c(w1,w0)],ties.method='average')
+  u <- sum(r[seq_along(w1)]) - n*(n+1)/2
+  round(u/(as.double(length(w1))*length(w0)),3)
 }
 #-----
 
 .cor <- function(o,p,method='pearson') {
+  if (length(o) < 2 || all(o == o[1]) || all(p == p[1])) return(NA_real_)
   co <- try(cor(p, o, method=method), silent = TRUE)
   co.t <- try(cor.test(p, o, method=method), silent = TRUE)
   if (!inherits(co,"try-error")) {
@@ -273,7 +299,8 @@
   .keep <- which(Fi != "NaN" & !is.na(Fi) & !is.infinite(Fi))
   #Fi <- Fi[.keep]
   .keep <- .keep[which(Fi[.keep] != c(Fi[.keep][-1],TRUE))]
-  .stat <- cor(.msuit[.keep],Fi[.keep],method = method,use='complete.obs')
+  .stat <- NA_real_
+  if (length(.keep) > 1) .stat <- cor(.msuit[.keep],Fi[.keep],method=method,use='complete.obs')
   
   list(CBI=.stat,Fi=Fi[.keep],suitability=.msuit)
 }
@@ -337,7 +364,7 @@
   e@predicted <- p
   e@statistics[['Prevalence']] <- round(length(which(o == 1)) / length(o),3)
   e@statistics[['AUC']] <- .auc(o,p)
-  e@statistics[['cBoyce']] <- .boyce(o,p)$CBI
+  e@statistics[['cBoyce']] <- if (any(p>0 & p<1) && any(o==1) && !all(p==p[1])) .boyce(o,p)$CBI else NA_real_
   e@statistics[['COR']] <- .cor(o,p)
   e@statistics[['Deviance']] <- .deviance_binomial(o,p)
   e@threshold_based <- .threshold(o,p,stat = c(1:12,14:16))
@@ -367,14 +394,15 @@ if (!isGeneric("evaluates")) {
 
 setMethod('evaluates', signature(x='vector',p='vector'),
           function(x, p,distribution) {
-            w <- which(!is.na(x) & !is.na(p))
-            p <- p[w]; x <- x[w]
             if (length(x) != length(p)) stop('observed and predicted vectors should have the same length')
+            w <- which(!is.na(x) & !is.na(p))
+            if (!length(w)) stop('No complete observation and prediction pairs.')
+            p <- p[w]
+            x <- x[w]
             if (missing(distribution) || is.null(distribution)) {
               if (.isBinomial(x)) distribution <- 'binomial'
               else {
-                # guessing!!
-                if (mean(round(x,0) - x) == 0) distribution <- 'poisson'
+                if (all(x >= 0 & x == round(x))) distribution <- 'poisson'
                 else distribution <- 'gaussian'
               }
             }
@@ -389,42 +417,52 @@ setMethod('evaluates', signature(x='vector',p='vector'),
 )
 
 
+.evaluationPartition <- function(mi,wtest=NULL) {
+  groups <- c('training','test.dep','test.indep')
+  if (!is.null(wtest)) {
+    if (is.numeric(wtest) && all(wtest %in% 1:3)) wtest <- groups[wtest]
+    if (!is.character(wtest) || length(wtest)!=1L) stop('Select one evaluation partition.')
+    if (is.na(wtest)) stop('Unknown evaluation partition.')
+    wtest <- tolower(wtest)
+    if (wtest=='dep') wtest <- 'test.dep'
+    if (wtest=='indep') wtest <- 'test.indep'
+    groups <- groups[pmatch(wtest,groups)]
+    if (is.na(groups)) stop('Unknown evaluation partition.')
+  }
+  selected <- rep(NA_character_,nrow(mi))
+  for (g in groups) selected[which(mi[[g]])] <- g
+  if (anyNA(selected)) warning(paste('No requested evaluation for model ID',
+                                   paste(mi$modelID[is.na(selected)],collapse=', ')),call.=FALSE)
+  selected
+}
+#---------
 .extractEvaluation <- function(x,id,wtest=NULL,stat=NULL,opt=NULL) {
   mi <- x@run.info
   mi <- mi[mi$success,]
   if (missing(id) || is.null(id)) id <- mi$modelID
-  if (is.null(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-  else {
-    wtest <- .pmatch(wtest,c('training','test.dep','test.indep'))[1]
-    if (is.na(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-  }
-  
-  .dist <- x@setting@distribution[1]
-  
-  
-  if (.dist == 'binomial') {
+  mi <- mi[mi$modelID %in% id,,drop=FALSE]
+  mi$partition <- .evaluationPartition(mi,wtest)
+  mi <- mi[!is.na(mi$partition),,drop=FALSE]
+  if (!nrow(mi)) return(list())
+  sp <- as.character(mi$species)
+  dist <- x@setting@distribution[sp]
+  s1 <- s2 <- default <- NULL
+  if (any(dist == 'binomial')) {
     s1 <- c('AUC','cBoyce','COR','Deviance','obs.prevalence')
-    
     s2 <- c('threshold','sensitivity','specificity','TSS','MCC','F1','Kappa','NMI','phi','ppv','npv','ccr','mcr','ommission', 'commission', 'prevalence')
-    
-  } else {
-    s1 <- c('RMSE','COR','MAE','Deviance')
-    
-    s2 <- NULL
+    default <- c('AUC','cBoyce','COR','Deviance','TSS','MCC','F1')
   }
-  
-  
-  
-  
+  if (any(dist != 'binomial')) {
+    numeric.stats <- c('RMSE','COR','MAE','Deviance')
+    s1 <- union(s1,numeric.stats)
+    default <- union(default,numeric.stats)
+  }
   if (!is.null(stat)) {
     stat <- .pmatch(stat,c(s1,s2))
     stat <- stat[!is.na(stat)]
-    if (length(stat) == 0) stat <- c('AUC','cBoyce','COR','Deviance','TSS','MCC','F1')
-  } else {
-    if (.dist == 'binomial') stat <- c('AUC','cBoyce','COR','Deviance','TSS','MCC','F1')
-    else stat <- c('RMSE','COR','MAE','Deviance')
   }
-  
+  if (!length(stat)) stat <- default
+
   s1 <- stat[stat %in% s1]
   if (length(s1) == 0) s1 <- NULL
   else if ('obs.prevalence' %in% s1) s1[s1 == 'obs.prevalence'] <- 'Prevalence'
@@ -454,10 +492,6 @@ setMethod('evaluates', signature(x='vector',p='vector'),
     } 
   } else opt <- 2
   
-  mi <- mi[mi[,wtest],]
-  
-  w <- mi$modelID %in% id
-  mi <- mi[w,]
   id <- as.character(mi$modelID)
   rownames(mi) <- id
   
@@ -471,11 +505,16 @@ setMethod('evaluates', signature(x='vector',p='vector'),
     sp <- mi[i,2]
     mo <- mi[i,3]
     r <- mi[i,4]
+    ev <- x@models[[sp]][[mo]][[i]]@evaluation[[mi[i,'partition']]]
     if (!is.null(s1)) {
-      o[[i]] <- lapply(s1,function(j) x@models[[sp]][[mo]][[i]]@evaluation[[wtest]]@statistics[[j]][[1]])
+      o[[i]] <- lapply(s1,function(j) {
+        if (is.null(ev@statistics[[j]])) NA_real_ else ev@statistics[[j]][[1]]
+      })
     }
     if (!is.null(s2)) {
-      o[[i]] <- c(o[[i]],lapply(s2,function(j) x@models[[sp]][[mo]][[i]]@evaluation[[wtest]]@threshold_based[opt,j]))
+      o[[i]] <- c(o[[i]],lapply(s2,function(j) {
+        if (x@setting@distribution[[sp]] == 'binomial') ev@threshold_based[opt,j] else NA_real_
+      }))
     }
   }
   o
@@ -491,12 +530,7 @@ setMethod('evaluates', signature(x='vector',p='vector'),
   id <- as.character(mi$modelID)
   rownames(mi) <- id
   
-  if (is.null(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-  else {
-    wtest <- .pmatch(wtest,c('training','test.dep','test.indep'))[1]
-    if (is.na(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-  }
-  
+  mi$partition <- .evaluationPartition(mi,wtest)
   for (i in c(2,3,4)) mi[,i] <- as.character(mi[,i])
   
   o <- list()
@@ -509,7 +543,8 @@ setMethod('evaluates', signature(x='vector',p='vector'),
   for (i in id) {
     sp <- mi[i,2]
     mo <- mi[i,3]
-    if (!is.null(x@models[[sp]][[mo]][[i]]@evaluation[[wtest]])) {
+    wtest <- mi[i,'partition']
+    if (!is.na(wtest) && !is.null(x@models[[sp]][[mo]][[i]]@evaluation[[wtest]])) {
       if (!is.null(s1)) {
         o[[i]] <- lapply(s1,function(j) x@models[[sp]][[mo]][[i]]@evaluation[[wtest]]@statistics[[j]][[1]])
       }
@@ -530,12 +565,8 @@ setMethod('evaluates', signature(x='vector',p='vector'),
   w <- which(mi$modelID == id)
   if (length(w) == 1) {
     
-    if (missing(wtest) || is.null(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-    else {
-      wtest <- .pmatch(wtest,c('training','test.dep','test.indep'))[1]
-      if (is.na(wtest)) wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-    }
-    
+    wtest <- .evaluationPartition(mi[w,,drop=FALSE],wtest)
+    if (is.na(wtest)) return(NULL)
     sp <- as.character(mi$species)[w]
     mo <- as.character(mi$method)[w]
     i <- as.character(mi$modelID)[w]
@@ -556,17 +587,13 @@ if (!isGeneric("getEvaluation")) {
 
 setMethod('getEvaluation', signature(x='sdmModels'),
           function(x, id, wtest,stat,opt,...) {
-            .dist <- x@setting@distribution[1]
-            
             if (missing(id)) id <- NULL
+            .checkRangerScores(x,id)
             if (missing(wtest)) wtest <- NULL
-            if (missing(stat)) {
-              if (.dist == 'binomial') stat <-c('AUC','cBoyce','COR','Deviance','TSS','MCC','F1')
-              else stat <- c('RMSE','COR','MAE','Deviance')
-            }
+            if (missing(stat)) stat <- NULL
             if (missing(opt)) opt <- 2
             
-            if (!is.null(id) && length(id) == 1 && all(stat %in% 1:2)) {
+            if (!is.null(id) && length(id) == 1 && length(stat) && all(stat %in% 1:2)) {
               .getEvalTable(x,id = id,wtest=wtest,stat=stat)
             } else {
               e <- .extractEvaluation(x,id=id,wtest=wtest,stat=stat,opt=opt)
@@ -588,12 +615,6 @@ setMethod('evaluates', signature(x='sdmdata',p='RasterLayer'),
           function(x, p,distribution,wtest=NULL,...) {
             if (is.null(x@info) || is.null(x@info@coords)) stop('sdmdata object does not contain spatial coordintes!')
             
-            if (missing(distribution)) {
-              if (x@species[[1]]@type %in% c('Abundance')) distribution <- 'poisson'
-              else if (x@species[[1]]@type %in% c('Numerical')) distribution <- 'gaussian'
-              else if (x@species[[1]]@type %in% c('Presence-Absence','Presence-Background')) distribution <- 'binomial'
-              else distribution <- NULL
-            }
             if (missing(wtest)) wtest <- NULL
             
             if ('test' %in% .getGroupNames(x,levels=TRUE)) {
@@ -608,13 +629,17 @@ setMethod('evaluates', signature(x='sdmdata',p='RasterLayer'),
             } else d <- .getDataFrame(x,...)
             #--------
             if (length(x@species.names) > 1) {
-              w <- which(x@species.names %in% colnames(d))
+              sp <- list(...)[['sp']]
+              if (is.null(sp)) w <- which(x@species.names %in% colnames(d))
+              else if (is.numeric(sp)) w <- sp
+              else w <- match(sp,x@species.names)
               if (length(w) > 1) {
-                stop('sdmdata object has multiple species. specify the name of species through the spn argument...')
+                stop('sdmdata object has multiple species. specify the name of species through the sp argument...')
               }
                spn <- x@species.names[w] 
             } else spn <- x@species.names
             
+            if (missing(distribution)) distribution <- .getSpeciesDistribution(x,spn)[[1]]
             o <- d[,spn]
             p <- extract(p,d[,colnames(coords(x))])
             
@@ -626,12 +651,6 @@ setMethod('evaluates', signature(x='sdmdata',p='SpatRaster'),
           function(x, p,distribution,wtest=NULL,...) {
             if (is.null(x@info) || is.null(x@info@coords)) stop('sdmdata object does not contain spatial coordintes!')
             
-            if (missing(distribution)) {
-              if (x@species[[1]]@type %in% c('Abundance')) distribution <- 'poisson'
-              else if (x@species[[1]]@type %in% c('Numerical')) distribution <- 'gaussian'
-              else if (x@species[[1]]@type %in% c('Presence-Absence','Presence-Background')) distribution <- 'binomial'
-              else distribution <- NULL
-            }
             
             if (missing(wtest)) wtest <- NULL
             
@@ -647,13 +666,17 @@ setMethod('evaluates', signature(x='sdmdata',p='SpatRaster'),
             } else d <- .getDataFrame(x,...)
             #--------
             if (length(x@species.names) > 1) {
-              w <- which(x@species.names %in% colnames(d))
+              sp <- list(...)[['sp']]
+              if (is.null(sp)) w <- which(x@species.names %in% colnames(d))
+              else if (is.numeric(sp)) w <- sp
+              else w <- match(sp,x@species.names)
               if (length(w) > 1) {
-                stop('sdmdata object has multiple species. specify the name of species through the spn argument...')
+                stop('sdmdata object has multiple species. specify the name of species through the sp argument...')
               }
               spn <- x@species.names[w] 
             } else spn <- x@species.names
             
+            if (missing(distribution)) distribution <- .getSpeciesDistribution(x,spn)[[1]]
             o <- d[,spn]
             p <- extract(p,d[,colnames(coords(x))],ID=FALSE)[,1]
             
@@ -663,28 +686,40 @@ setMethod('evaluates', signature(x='sdmdata',p='SpatRaster'),
 #------------
 setMethod('evaluates', signature(x='sdmModels',p='SpatRaster'),
           function(x, p,distribution,wtest=NULL,...) {
-            if (missing(distribution)) {
-              if (x@data@species[[1]]@type %in% c('Abundance')) distribution <- 'poisson'
-              else if (x@data@species[[1]]@type %in% c('Numerical')) distribution <- 'gaussian'
-              else if (x@data@species[[1]]@type %in% c('Presence-Absence','Presence-Background')) distribution <- 'binomial'
-              else distribution <- NULL
-            }
             
             if (missing(wtest)) wtest <- NULL
             
+            if (missing(distribution)) {
+              sp <- list(...)[['sp']]
+              if (is.null(sp)) sp <- 1
+              distribution <- x@setting@distribution[[sp]]
+            }
             evaluates(x@data,p,distribution=distribution,wtest=wtest,...)
           }
 )
 
 #-------------
+.ensembleFrame <- function(x,n,ids,wtest) {
+  if (is.null(wtest)) {
+    if ('test' %in% .getGroupNames(x@data,levels=TRUE)) wtest <- 'test.indep'
+    else wtest <- 'training'
+  }
+  if (wtest %in% c('test','test.indep')) {
+    if (!'test' %in% .getGroupNames(x@data,levels=TRUE)) stop('No independent test data.')
+    d <- as.data.frame(x@data,sp=n,grp='test')
+  } else if (wtest %in% c('train','training','test.dep')) {
+    d <- as.data.frame(x@data,sp=n,grp='train')
+    if (wtest=='test.dep') {
+      # A common held-out sample exists only for a single partition.
+      rows <- getReplication(x,id=ids,index=TRUE,test=TRUE)
+      d <- d[rows,,drop=FALSE]
+    }
+  } else stop('wtest must be training, test.dep or test.indep.')
+  d
+}
+#-------------
 setMethod('evaluates', signature(x='sdmModels',p='missing'),
           function(x, p,distribution,wtest=NULL,species=NULL,...) {
-            if (missing(distribution)) {
-              if (x@data@species[[1]]@type %in% c('Abundance')) distribution <- 'poisson'
-              else if (x@data@species[[1]]@type %in% c('Numerical')) distribution <- 'gaussian'
-              else if (x@data@species[[1]]@type %in% c('Presence-Absence','Presence-Background')) distribution <- 'binomial'
-              else distribution <- NULL
-            }
             
             if (missing(wtest)) wtest <- NULL
             
@@ -713,20 +748,17 @@ setMethod('evaluates', signature(x='sdmModels',p='missing'),
               }
             }
             #---------
-            en <- as.data.frame(x@data,sp=n)
-            
-            obs <- en[,n]
-            
-            en <- ensemble(x, en,...)
-            if (length(x@data@species.names) > 1) {
-              w <- which(grepl(n,colnames(en)))
-              if (length(w) == 1) en <- en[,w]
-              else {
-                w <- which(x@data@species.names == n)
-                en <- en[,w]
-              }
-            } else en <- en[,1]
-            
+            if (missing(distribution)) distribution <- x@setting@distribution[[n]]
+            args <- list(...)
+            if (is.null(args$setting)) args$setting <- list(method='weighted')
+            ids <- getModelId(x,species=n,success=TRUE)
+            if (!is.null(args$setting$id)) ids <- intersect(args$setting$id,ids)
+            args$setting$id <- ids
+            d <- .ensembleFrame(x,n,ids,wtest)
+            obs <- d[,n]
+            en <- do.call(ensemble,c(list(x=x,newdata=d),args))
+            if (ncol(en) != 1L) stop('Select a single ensemble method for evaluation.')
+            en <- en[,1]
             evaluates(obs,en, distribution = distribution)
             
           }
@@ -753,22 +785,15 @@ setMethod('getReplication', signature(x='sdmModels'),
             
             mi <- .getModel.info(x,w=id,species=species,method=NULL,replication=replication,run=run)
             
-            if (nrow(mi) > 1) {
-              if (all(is.na(mi$replication))) stop('There is no data partitioning (no replications...)!')
-              
-              if (max(c(length(unique(mi$replicationID)),length(unique(mi$replication)))) > 1) stop('Multiple replications are selected...!')
-              
-            }
-            
+            if (nrow(mi) == 0) stop('No model is selected...')
+            if (all(is.na(mi$replication))) stop('There is no data partitioning (no replications...)!')
+            if (length(unique(mi$species)) > 1) stop('Select a single species!')
             id <- unique(mi$replicationID)
-            method <- unique(mi$replication)
+            if (length(id) > 1 || length(unique(mi$replication)) > 1) stop('Multiple replications are selected...!')
             
-            .r  <- x@replicates[[as.character(mi$species[1])]]
-            
-            
-            if (length(unique(x@run.info$replication)) > 1) {
-              .r <- .r[which(sapply(.r,function(x) x$method) == method)]
-            }
+            # replicationID indexes the complete list of partitions for this species.
+            sp <- as.character(mi$species[1])
+            .r <- x@replicates[[sp]]
             
             if (test) indx <- .r[[id]]$test
             else indx <- .r[[id]]$train
@@ -776,8 +801,10 @@ setMethod('getReplication', signature(x='sdmModels'),
             if (index) {
               indx
             } else {
-              .df <- as.data.frame(x@data,sp=as.character(mi$species[1]),grp='training')
-              .df[.df$rID %in% indx,as.character(mi$species[1])]
+              .df <- as.data.frame(x@data,sp=sp,grp='train')
+              # Bootstrap samples can contain repeated draws of the same row.
+              if (identical(.r[[id]]$method,'bootstrap')) .df[indx,sp]
+              else .df[seq_len(nrow(.df)) %in% indx,sp]
             }
           }
 )

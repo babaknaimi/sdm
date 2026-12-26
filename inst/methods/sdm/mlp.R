@@ -1,26 +1,29 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  April 2018
-# last update: March 2019
-# Version 1.1
+# last update: Dec. 2026
+# Version 1.5
 # Licence GPL v3
 
 #-------------
-methodInfo <- list(name=c('mlp','MLP','nnet.mlp','nnetMLP'),
+methodInfo <- list(name=c('mlp','MLP','nnet.mlp','nnetMLP','ann','ANN'),
                    packages='RSNNS',
-                   modelTypes = c('pa','pb','ab','n'),
+                   modelTypes = c('pa','pb','n'),
                    fitParams = list(formula='standard.formula',data='sdmDataFrame'),
                    fitSettings = list(size=10,maxit=500),
                    fitFunction = function(formula,data,...) {
-                     x <- .getData.sdmMatrix(formula,data,normalize=TRUE)
+                     design <- .fitMatrix(formula,data)
+                     x <- design$x
                      y <- .getData.sdmY(formula,data)
-                     mlp(x=x,y=y,...)
+                     fit <- RSNNS::mlp(x=x,y=y,...)
+                     attr(fit,'sdmScale') <- design$frame
+                     fit
                    },
                    settingRules = NULL,
                    tuneParams = NULL,
                    predictParams=list(object='model',formula='standard.formula',newx='sdmDataFrame'),
                    predictSettings=NULL,
                    predictFunction=function(object,formula,newx) {
-                     newx <- .getData.sdmMatrix(formula,newx,normalize=TRUE)
+                     newx <- .predictMatrix(object,formula,newx)
                      predict(object,newx)[,1]
                    },
                    #------ metadata (optional):

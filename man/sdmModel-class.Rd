@@ -35,41 +35,33 @@ An S4 class to keep all the information of fitted models as well as their evalua
 }
 
 \section{Slots}{
-Slots for sdmModels objects:
-	\describe{
-\item{\code{data}}{a sdmdata object}
+Slots for \code{sdmModels} objects
+\describe{
+\item{\code{data}}{The \code{sdmdata} object used for fitting.}
+\item{\code{recordIDs}}{Training and test row mappings for each species.}
+\item{\code{setting}}{The fitted model settings, including the formula, predictors, methods and distributions.}
+\item{\code{run.info}}{A data frame describing each model run.}
+\item{\code{replicates}}{The sampling partitions by species and replicate.}
+\item{\code{models}}{The fitted models, evaluations and individual variable importance results.}
+\item{\code{modelCache}}{An environment containing a list of reusable response curves and
+ensemble importance results. See \code{\link{modelCache}}.}
+}
 
-\item{\code{recordIDs}}{contains the species data}
+Slots for \code{sdmEvaluate} objects
+\describe{
+\item{\code{observed}}{A numeric vector of observed values.}
+\item{\code{predicted}}{A numeric vector of predicted values.}
+\item{\code{statistics}}{A list of threshold-independent statistics.}
+\item{\code{threshold_based}}{A data frame of threshold-based statistics.}
+}
 
-\item{\code{setting}}{a data.frame containing predictor variables}
-
-\item{\code{run.info}}{a data.frame containing info on runs}
-
-\item{\code{replicates}}{the names of categorical variables (if any)}
-
-\item{\code{models}}{a list, contains all fitted objects and relevant information (e.g., evaluation) }
-
-
-
-\bold{ Slots for sdmEvaluate objects:}
-\item{\code{observed}}{a numeric vector of observed values}
-
-\item{\code{predicted}}{a numeric vector of predicted values}
-
-\item{\code{statistics}}{a list of threshold-independent statistics}
-\item{\code{threshold_based}}{a data.frame of threshold-based statistics}
-
-\bold{ Slots for sdmFormula objects:}
-\item{\code{formula}}{input formula}
-
-\item{\code{vars}}{character, name of variables}
-
-\item{\code{model.terms}}{the formula terms used in model fitting}
-\item{\code{data.terms}}{the formula terms used to manipulate data}
-  
-  }
-  
-
+Slots for \code{sdmFormula} objects
+\describe{
+\item{\code{formula}}{The input formula.}
+\item{\code{vars}}{Variable names and types.}
+\item{\code{model.terms}}{The formula terms used in model fitting.}
+\item{\code{data.terms}}{The formula terms used to prepare data.}
+}
 }
 
 \author{Babak Naimi 

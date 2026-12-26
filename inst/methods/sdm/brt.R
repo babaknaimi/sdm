@@ -1,12 +1,12 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  Nov. 2019
-# Version 1.2
+# Date (last update):  Dec. 2026
+# Version 1.4
 # Licence GPL v3
 
 #-------------
 methodInfo <- list(name=c('brt','BRT','gbm','GBM'),
                   packages='gbm',
-                  modelTypes = c('pa','pb','ab','n'),
+                  modelTypes = c('pa','pb','ab','gaussian','n'),
                   fitParams = list(formula='standard.formula',data='sdmDataFrame'),
                   fitSettings = list(distribution='bernoulli',
                                      n.trees=1000,
@@ -21,10 +21,7 @@ methodInfo <- list(name=c('brt','BRT','gbm','GBM'),
                                      class.stratify.cv=NULL),
                   fitFunction = 'gbm',
                   settingRules = function(x='sdmVariables',f='fitSettings') {
-                    #if (!is.null(userSetting)) fitSettings <- .assign(fitSettings,userSettings)
-                    #else if (x@distribution == 'ab') fitSettings[['distribution']] <- "poisson"
-                    #else if (x@distribution == 'n') fitSettings[['distribution']] <- "multinomial"
-                    if (x@distribution %in% c('poisson','multinomial')) {
+                    if (x@distribution %in% c('poisson','gaussian','multinomial')) {
                         f[['distribution']] <- x@distribution
                     }
                     if (x@number.of.records[1] < 55) {
@@ -35,8 +32,10 @@ methodInfo <- list(name=c('brt','BRT','gbm','GBM'),
                   },
                   tuneParams = NULL,
                   predictParams=list(object='model',newdata='sdmDataFrame'),
-                  predictSettings=list(n.trees=1000,type='response'),
-                  predictFunction='predict.gbm',
+                  predictSettings=list(type='response'),
+                  predictFunction=function(object,newdata,n.trees=object$n.trees,...) {
+                    stats::predict(object,newdata,n.trees=n.trees,...)
+                  },
                   #------ metadata (optional):
                   title='Boosted Regression Trees',
                   creator='Babak Naimi',

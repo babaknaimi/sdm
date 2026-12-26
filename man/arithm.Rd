@@ -7,10 +7,17 @@
 
 
 
-\title{Combine (merge) two sdmModels into a single object}
-
+\title{Combine two sets of fitted models}
 \description{
-If two sets of models are fitted in two separate sdmModels objects, they can be merged into a single sdmModels object using `+` operator.
+The \code{+} operator combines compatible \code{sdmModels} objects.
+}
+\details{
+The predictor definitions, observations and training groups must agree.
+For a shared response, both sets must use the same distribution.
+The result retains the first object's data. Models from the second object
+receive new IDs, and each set keeps its own resampling partitions.
+Use \code{\link{getModelInfo}} to find the IDs after addition.
+This operator does not merge raw \code{sdmdata} objects.
 }
 
 \value{
@@ -31,33 +38,16 @@ Naimi, B., Araujo, M.B. (2016) sdm: a reproducible and extensible R platform for
 
 
 \examples{
-\dontrun{
-file <- system.file("external/pa_df.csv", package = "sdm")
-
-df <- read.csv(file)
-
-head(df) 
-
-d <- sdmData(sp ~ b15 + NDVI, train = df)
-
-d
-#----
-
-
-m1 <- sdm(sp ~ b15 + NDVI, data = d, methods = c('glm', 'gbm'))
-
-m1
-
-m2 <- sdm(sp ~ b15 + NDVI, data = d, methods = 'svm')
-
-m2
-
-m <- m1 + m2 # combining two sdmModels objects into one
-
-m
-
-}
-
+file <- system.file("external/pa_df.csv", package="sdm")
+d <- sdmData(sp ~ b15 + NDVI, train=read.csv(file))
+a <- sdm(sp ~ b15 + NDVI, data=d, methods="glm", seed=41,
+         replication="sub", test.percent=25, n=2, var.importance=FALSE)
+b <- sdm(sp ~ b15 + NDVI, data=d, methods="glm", seed=42,
+         replication="sub", test.percent=25, n=2, var.importance=FALSE)
+m <- a + b
+getModelInfo(m)
+identical(getReplication(m, id=3, index=TRUE),
+          getReplication(b, id=1, index=TRUE))
 }
 
 \keyword{sdm}

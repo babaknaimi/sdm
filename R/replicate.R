@@ -1,11 +1,25 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  April 2015
-# last update: July 2025
-# Version 2.3
+# last update: Dec. 2026
+# Version 2.5
 # Licence GPL v3
 
 
 .replicateMethods=new('.ReplicateMethods')
+
+# Keep user-defined blocks intact, including test blocks with one class.
+# As for random CV, repeats of a fold occupy consecutive run IDs.
+.fixedCV <- function(x,k,r,family) {
+  folds <- sort(unique(k))
+  out <- vector('list',length(folds))
+  for (i in seq_along(folds)) {
+    test <- k == folds[i]
+    if (family %in% c('bernouli','binomial') && length(unique(x[!test])) < 2L)
+      stop('Holding out fold ',folds[i],' leaves only one class for binomial training.')
+    out[[i]] <- list(method='cross_validation',train=which(!test),test=which(test))
+  }
+  rep(out,each=r)
+}
 
 .replicateMethods$Methods[['cross_validation']] <- new('.methodTemplate',
                                                      name='cross_validation',
@@ -23,6 +37,7 @@
                                                        if (is.null(family)) {
                                                          if (all(sort(unique(x)) == c(0,1))) family <- 'binomial'
                                                        }
+                                                       if (length(k)>1L) return(.fixedCV(x,k,r,family))
                                                        
                                                        if (family %in% c('bernouli','binomial')) {
                                                          
@@ -76,62 +91,36 @@
                                               name='bootstrap',
                                               aliases=c('boot','bootstrapping','bootstraping'),
                                               arguments=c(x='numeric',replicates='numeric'),
-                                              Help='Partition data into train and test using bootstrapping.',
+                                              Help='Draw a training sample with replacement and use the out-of-bag records for testing.',
                                               Function=function(x,...) {
-                                                o <- list()
                                                 r <- list(...)[['replicates']]
                                                 family <- list(...)[['family']]
                                                 if (is.null(r)) r <- 1
                                                 if (is.null(family)) {
-                                                  if (all(sort(unique(x)) == c(0,1))) family <- 'binomial'
+                                                  if (setequal(x,c(0,1))) family <- 'binomial'
+                                                  else family <- 'Numerical'
                                                 }
-                                                .sampleboot <- function(x,family) {
-                                                  .s <- function(x) {
-                                                    o <- list()
-                                                    n <- length(x)
-                                                    s <- sample(c(1:n),n,replace=TRUE)
-                                                    w <- c(1:n) %in% s
-                                                    if (length(which(w)) == n) {
-                                                      # if all records are selected for train (i.e., there is no records remained for test), it is repeated to avoid error (up to 100 times)
-                                                      for (i in 1:100) {
-                                                        s <- sample(1:n,n,replace=TRUE)
-                                                        w <- c(1:n) %in% s
-                                                        if (length(which(w)) < n) break
-                                                      }
-                                                    }
-                                                    o[[1]] <- ifelse(w,1,2)
-                                                    o[[2]] <- c(1:n)
-                                                    o
+                                                n <- length(x)
+                                                .sampleboot <- function() {
+                                                  # Keep the draws in order. Only the test set uses membership.
+                                                  for (i in 0:100) {
+                                                    s <- sample.int(n,n,replace=TRUE)
+                                                    test <- which(tabulate(s,nbins=n) == 0)
+                                                    if (length(test) > 0) break
                                                   }
-                                                  o <- .s(x)
+                                                  list(method='bootstrap',train=s,test=test)
+                                                }
+                                                replicate(r,{
+                                                  o <- .sampleboot()
                                                   if (family %in% c('bernouli','binomial')) {
-                                                    w1 <- length(unique(x[o[[2]][o[[1]] == 1]])) == 2
-                                                    w2 <- length(unique(x[o[[2]][o[[1]] == 2]])) == 2
-                                                    if (!c(w1 & w2)) {
-                                                      for (i in 1:100) {
-                                                        o <- .s(x)
-                                                        w1 <- length(unique(x[o[[2]][o[[1]] == 1]])) == 2
-                                                        w2 <- length(unique(x[o[[2]][o[[1]] == 2]])) == 2
-                                                        if (c(w1 & w2)) break
-                                                      }
+                                                    # Keep the existing limit of 100 retries for both classes.
+                                                    for (i in 1:100) {
+                                                      if (length(unique(x[o$train])) == 2 && length(unique(x[o$test])) == 2) break
+                                                      o <- .sampleboot()
                                                     }
                                                   }
                                                   o
-                                                }
-                                                w <- replicate(r,.sampleboot(x,family=family),simplify=FALSE)
-                                                o[[1]] <- list()
-                                                o[[2]] <- matrix(ncol=r,nrow=length(x))
-                                                for (i in 1:r) {
-                                                  o[[1]][[i]] <- w[[i]][[1]]
-                                                  o[[2]][,i] <- w[[i]][[2]]
-                                                }
-                                                oo <- list()
-                                                for (i in 1:ncol(o[[2]])) {
-                                                  folds <- o[[1]][[i]]
-                                                  w <- which(folds == 1)
-                                                  oo[[i]] <- list(method='bootstrap',train=o[[2]][w,i],test=o[[2]][-w,i])
-                                                }
-                                                oo
+                                                },simplify=FALSE)
                                               })
 #-----
 .replicateMethods$Methods[['subsampling']] <- new('.methodTemplate',

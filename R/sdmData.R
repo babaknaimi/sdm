@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date of last update :  Jan. 2025
-# Version 3.9
+# Date of last update :  Dec. 2026
+# Version 3.23
 # Licence GPL v3
 
 #------
@@ -84,6 +84,11 @@
   else d@species.names[d@species.names %in% n]
 }
 
+# Older saved species objects do not have the numerical slot.
+.getNumericalRecords <- function(x) {
+  if (.hasSlot(x,'numerical')) x@numerical
+}
+
 #-----
 # convert the sdmData to a data.frame (if list is TRUE, for multi-species, a list is returned)
 .getSpeciesDF <- function(d,sp,id,list=TRUE) {
@@ -101,7 +106,11 @@
       o[[s]][id %in% d@species[[s]]@presence,2] <- 1
       o[[s]][id %in% d@species[[s]]@background,2] <- 0
     } else if (d@species[[s]]@type == 'Abundance') {
-      o[[s]][id %in% d@species[[s]]@abundance$rID,2] <- d@species[[s]]@abundance[d@species[[s]]@abundance$rID %in% id,2]
+      w <- match(id,d@species[[s]]@abundance$rID)
+      o[[s]]$value <- d@species[[s]]@abundance$abundance[w]
+    } else if (!is.null(.getNumericalRecords(d@species[[s]]))) {
+      w <- match(id,d@species[[s]]@numerical$rID)
+      o[[s]]$value <- d@species[[s]]@numerical$value[w]
     } else if (d@species[[s]]@type == 'Absence-Only!') {
       o[[s]][id %in% d@species[[s]]@absence,2] <- 0
     } else if (d@species[[s]]@type == 'Abundance-constant!') {
@@ -139,7 +148,8 @@
   id <- c()
   sp <- .getSpeciesNames(d,sp)
   for (i in seq_along(sp)) {
-    id <- c(id,d@species[[sp[i]]]@presence,d@species[[sp[i]]]@absence,d@species[[sp[i]]]@abundance[,1],d@species[[sp[i]]]@background,d@species[[sp[i]]]@Multinomial[,1])
+    x <- d@species[[sp[i]]]
+    id <- c(id,x@presence,x@absence,x@abundance[,1],.getNumericalRecords(x)$rID,x@background,x@Multinomial[,1])
   }
   sort(unique(id))
 }
@@ -170,21 +180,11 @@
 #-----
 .getTimeIndex <- function(d,.t=NULL) {
   if (!is.null(d@info) && !is.null(d@info@time)) {
-    id <- NULL
-    if (is.null(.t)) {
-      id <- d@info@time
-    } else {
-      if (is.numeric(.t)) {
-        w <- which(d@info@time[,1] %in% .t)
-        if (length(w) > 0) id <- d@info@time[w,]
-      } else {
-        w <- which(d@info@time[,2] %in% .t)
-        if (length(w) > 0) id <- d@info@time[w,]
-      }
-    }
-    
-    
-    id
+    tm <- d@info@time
+    if (is.null(.t)) return(tm[,1])
+    # Numeric indices select record IDs. Dates select values in the time column.
+    if (is.numeric(.t)) return(tm[tm[,1] %in% .t,1])
+    tm[tm[,2] %in% .t,1]
   }
 }
 #-----
@@ -225,24 +225,18 @@ setReplaceMethod('.addLog','sdmdata',
 )
 #----------
 
-# detect the type of species data (i.e., pa, po, ab); when all are 0 returns ao, and when variance is 0, returns ab_constant 
+# Detect binary labels before distinguishing non-negative counts from continuous responses.
 .speciesType <- function(x) {
   u <- unique(x)
   if (is.numeric(x)) {
-    if (length(u) > 2) {
-      if (all(c(x - round(x)) == 0)) return('Abundance')
-      else return('Numeric')
-    } else if (length(u) == 2) {
-      if ((all(sort(u) == c(0,1)) || all(sort(u) == c(-1,1)))) return('Presence-Absence')
-      else {
-        if (all(c(x - round(x)) == 0)) return('Abundance')
-        else return('Numeric')
-      }
-    } else {
+    if (any(!is.finite(u))) stop('species response values must be finite!')
+    if (length(u) == 2 && 1 %in% u && any(u %in% c(0,-1))) return('Presence-Absence')
+    if (length(u) == 1) {
       if (u == 1) return('Presence-Only')
-      else if (u == 0 || u == -1) return('Absence-Only!') # ao is absence only! ONLY to detect and handle this kind of records
-      else return('Constant (single numeric value)!') # ab_constant to detect the species data when the variance is 0
-    } 
+      else if (u == 0 || u == -1) return('Absence-Only!')
+    }
+    if (any(u < 0) || any(u != round(u))) return('Numeric')
+    return('Abundance')
   } else if (is.logical(x)) {
     if (length(u) == 2) return('Presence-Absence')
     else {
@@ -263,21 +257,60 @@ setReplaceMethod('.addLog','sdmdata',
 #----------
 
 
+# An explicit response type applies to both samples before they are combined.
+.responseTypes <- function(x,nsp) {
+  if (is.null(x)) return(NULL)
+  if (!is.character(x) || !length(x) || anyNA(x) || !is.null(dim(x)))
+    stop('responseType should be a character vector')
+  x <- tolower(x)
+  if (!all(x %in% c('occurrence','count','continuous')))
+    stop('responseType should be occurrence, count or continuous')
+  if (!length(nsp)) stop('specify the species on the left of the formula when using responseType')
+  if (is.null(names(x))) {
+    if (length(x) != 1L) stop('name each responseType by species')
+    x <- rep(x,length(nsp))
+    names(x) <- nsp
+  } else if (anyDuplicated(names(x)) || !all(names(x) %in% nsp)) {
+    stop('responseType names should be unique species names from the formula')
+  }
+  x
+}
+#-------
+.checkResponse <- function(x,type,n,sample) {
+  if (type == 'occurrence') {
+    if (is.factor(x)) x <- as.character(x)
+    if (is.logical(x)) x <- as.numeric(x)
+    if (!all(x %in% c(-1,0,1))) stop(paste('occurrence for',n,'in',sample,'should use 0/1 or -1/1'))
+    return(as.numeric(x == 1))
+  }
+  if (!is.numeric(x) || any(!is.finite(x))) stop(paste(type,'response for',n,'in',sample,'should be finite numeric values'))
+  if (type == 'count' && any(x < 0 | x != floor(x)))
+    stop(paste('count response for',n,'in',sample,'should contain non-negative whole numbers'))
+  x
+}
+#-------
 # get species data.frame from the input data:
-.getSpecies <- function(data,nsp,bg=FALSE,id.train=NULL,id.test=NULL) {
+.getSpecies <- function(data,nsp,bg=FALSE,id.train=NULL,id.test=NULL,responseType=NULL) {
   species <- list()
   for (n in nsp) {
-    if (!is.null(id.test)) {
+    if (n %in% names(responseType)) {
+      typ <- switch(responseType[[n]],count='Abundance',continuous='Numeric',
+                    occurrence=.speciesType(data[,n]))
+    } else if (!is.null(id.test)) {
       typ1 <- .speciesType(data[id.train,n])
       typ2 <- .speciesType(data[id.test,n])
-      if (typ1 == typ2) typ <- typ1
+      # A numeric test sample can contain only integers or even a single value.
+      if (typ1 == typ2 || typ1 == 'Numeric') typ <- typ1
+      else if (typ1 == 'Abundance' && all(data[id.test,n] %in% 0:1)) typ <- typ1
       else stop('train and test data seem different (for example, one is presence-only and the other is presence-absence...)!')
     } else typ <- .speciesType(data[,n])
     
     if (typ == 'Presence-Absence') {
       species[[n]] <- new('.species.data')
       species[[n]]@name <- n
-      w <- as.numeric(data[,n])
+      w <- data[,n]
+      if (is.factor(w)) w <- as.character(w)
+      w <- as.numeric(w)
       species[[n]]@presence <- data$rID[which(w == 1)]
       if (bg) {
         species[[n]]@background <- data$rID[which(w %in% c(0,-1))]
@@ -351,24 +384,23 @@ setReplaceMethod('.addLog','sdmdata',
 
 #----------
 # remove duplicate records, and the rows that species columns contain NA OR all (or any) columns contain NA
-.dataClean <- function(x,nsp,ANY=TRUE) {
+.dataClean <- function(x,nsp,ANY=TRUE,keep.duplicates=FALSE,fields=names(x)) {
   # ANY: whether a record should be removed if only one/some predictor variable is/are NA, or all should be NA to be removed?
   rm.na <-0; rm.duplicate <- 0
   w <- nrow(x)
-  x <- unique(x)
+  if (!keep.duplicates) x <- unique(x)
   if (nrow(x) < w) rm.duplicate <- w - nrow(x)
   
   w <- nrow(x)
   if (!missing(nsp)) {
-    if (length(nsp) > 1) ww <- which(apply(x[,which(colnames(x) %in% nsp)],1,function(x){any(is.na(x))}))
-    else ww <- which(is.na(x[,which(colnames(x) %in% nsp)]))
+    ww <- which(!stats::complete.cases(x[,nsp,drop=FALSE]))
     if (length(ww) > 0) {
       x <- x[-ww,]
       rm.na <- w - nrow(x)
     }
   } else {
-    if (ANY) ww <- which(apply(x,1,function(x){any(is.na(x))}))
-    else ww <- which(apply(x,1,function(x){all(is.na(x))}))
+    if (ANY) ww <- which(!stats::complete.cases(x[,fields,drop=FALSE]))
+    else ww <- which(rowSums(!is.na(x[,fields,drop=FALSE]))==0)
     if (length(ww) > 0) {
       x <- x[-ww,]
       rm.na <- w - nrow(x)
@@ -484,7 +516,7 @@ setReplaceMethod('.addLog','sdmdata',
               #----
               
               # vifstep
-              .v <- .eval("vifstep(d@features[,.svar],th=.slf@th,size=nrow(d@features)+1)",env=environment())
+              .v <- .eval("usdm::vifstep(d@features[,.svar],th=.slf@th,size=nrow(d@features)+1)",env=environment())
               # exclude based on vifstep:
               if (!inherits(.v,'try-error')) {
                 if (length(.v@excluded) > 0) {
@@ -516,7 +548,7 @@ setReplaceMethod('.addLog','sdmdata',
               }
               #----
               # vifcor:
-              .v <- .eval("vifcor(d@features[,.svar],th=.slf@th,size=nrow(d@features)+1)",env=environment())
+              .v <- .eval("usdm::vifcor(d@features[,.svar],th=.slf@th,size=nrow(d@features)+1)",env=environment())
               # exclude based on vifcor:
               if (!inherits(.v,'try-error')) {
                 if (length(.v@excluded) > 0) {
@@ -557,7 +589,7 @@ setReplaceMethod('.addLog','sdmdata',
               #----
               
               # vifstep
-              .v <- .eval("vifstep(d@features[,.svar],th=.slf@th,keep=.slf@keep,size=nrow(d@features)+1)",env=environment())
+              .v <- .eval("usdm::vifstep(d@features[,.svar],th=.slf@th,keep=.slf@keep,size=nrow(d@features)+1)",env=environment())
               # exclude based on vifstep:
               if (!inherits(.v,'try-error')) {
                 if (length(.v@excluded) > 0) {
@@ -589,7 +621,7 @@ setReplaceMethod('.addLog','sdmdata',
               }
               #----
               # vifcor:
-              .v <- .eval("vifcor(d@features[,.svar],th=.slf@th,keep=.slf@keep,size=nrow(d@features)+1)",env=environment())
+              .v <- .eval("usdm::vifcor(d@features[,.svar],th=.slf@th,keep=.slf@keep,size=nrow(d@features)+1)",env=environment())
               # exclude based on vifcor:
               if (!inherits(.v,'try-error')) {
                 if (length(.v@excluded) > 0) {
@@ -630,7 +662,7 @@ setReplaceMethod('.addLog','sdmdata',
 #----
 
 # create sdmdata object:
-.createSdmdata <- function(train,formula=NULL,test,bg=NULL,crs=NULL,author=NULL,website=NULL,citation=NULL,help=NULL,description=NULL,date=NULL,license=NULL) {
+.createSdmdata <- function(train,formula=NULL,test,bg=NULL,crs=NULL,author=NULL,website=NULL,citation=NULL,help=NULL,description=NULL,date=NULL,license=NULL,responseType=NULL) {
   if (missing(test)) test <- NULL
   
   nFact <- nf <- nxy <- nsp <- ng <- nt <- ni <- NULL
@@ -664,25 +696,51 @@ setReplaceMethod('.addLog','sdmdata',
   if (!.varExist(train,nall)) stop('one (or more) variable(s) specified in the formula does not exist in the train data...!')
   
   nsp <- exf@vars@species
+  responseType <- .responseTypes(responseType,nsp)
+  if (!is.null(bg) && any(responseType %in% c('count','continuous')))
+    stop('background points cannot supply measured counts or continuous responses')
   
   d <- new('sdmdata')
   
   d@sdmFormula <- exf
   
-  w <- .dataClean(train)
+  # Missing entries in discarded columns do not invalidate a record.
+  # Keep the original full-row duplicate test and implicit site/time fields.
+  fields <- nall
+  if (is.null(exf@vars@others) && is.null(bg)) {
+    extra <- setdiff(names(train),nall)
+    xy <- .which.is.coords(extra)
+    dates <- extra[vapply(train[,extra,drop=FALSE],function(z)
+      inherits(z,c('POSIXct','POSIXt','Date','yearmon','yearqtr')),logical(1))]
+    if (!is.null(test)) {
+      if (!all(xy %in% names(test))) xy <- NULL
+      dates <- intersect(dates,names(test))
+    }
+    if (length(xy)) nxy <- xy
+    if (length(dates)) nt <- dates
+    fields <- unique(c(fields,nxy,nt))
+  }
+  w <- .dataClean(train,fields=fields)
   if (any(w[[2]] > 0)) {
     train <- w[[1]]
     ww <- c()
     if (w[[2]][1] > 0) .addLog(d) <- paste(w[[2]][1],'records with NA from the train data are removed')
-    if (w[[2]][2] > 0) .addLog(d) <- paste(w[[2]][2],'duplicarted records from the train data are removed')
+    if (w[[2]][2] > 0) .addLog(d) <- paste(w[[2]][2],'duplicated records from the train data are removed')
   }
   
+  if (nrow(train) == 0) stop('no complete records remain in the train data!')
   train$rID <- 1:nrow(train)
   
   train <- .int.to.numeric(train)
-  
-  
+  for (n in names(responseType)) {
+    train[[n]] <- .checkResponse(train[[n]],responseType[[n]],n,'train')
+    if (responseType[[n]] != 'occurrence' && length(unique(train[[n]])) == 1)
+      warning(paste('the training response for',n,'has no variation'))
+  }
+
   if (!is.null(bg)) {
+    # Intentional replacement draws are separate background records.
+    .bgReplace <- isTRUE(attr(bg,'sdm.bg.replace',exact=TRUE))
     w <- which(nsp %in% colnames(bg))
     if (length(w) > 0) {
       for (nnsp in nsp[w]) bg[,nnsp] <- 0
@@ -699,12 +757,12 @@ setReplaceMethod('.addLog','sdmdata',
     
     if (!.varExist(data.frame(bg),nall)) stop('One (or more) predictor variable(s) does not exist in the background data...!')
     
-    w <- .dataClean(bg)
+    w <- .dataClean(bg,keep.duplicates=.bgReplace,fields=nall)
     if (any(w[[2]] > 0)) {
       bg <- w[[1]]
       ww <- c()
       if (w[[2]][1] > 0) .addLog(d) <- paste(w[[2]][1],'records with NA from the background data are removed')
-      if (w[[2]][2] > 0) .addLog(d) <- paste(w[[2]][2],'duplicarted records from the background data are removed')
+      if (w[[2]][2] > 0) .addLog(d) <- paste(w[[2]][2],'duplicated records from the background data are removed')
     }
     
     
@@ -715,6 +773,7 @@ setReplaceMethod('.addLog','sdmdata',
       }
     }
     
+    if (!nrow(bg)) stop('no complete records remain in the background data!')
     bg$rID <- (nrow(train)+1):(nrow(bg)+nrow(train))
     train <- rbind(train[,c('rID',nall)],bg[,c('rID',nall)])
     bg <- bg$rID
@@ -724,14 +783,16 @@ setReplaceMethod('.addLog','sdmdata',
   
   if (!is.null(test)) {
     if (!.varExist(test,nall)) stop('One (or more) variable(s) specified in the formula does not exist in the test data...!')
-    w <- .dataClean(test)
+    w <- .dataClean(test,fields=fields)
     if (any(w[[2]] > 0)) {
       test <- w[[1]]
       ww <- c()
       if (w[[2]][1] > 0) .addLog(d) <- paste(w[[2]][1],'records with NA from the test data are removed')
-      if (w[[2]][2] > 0) .addLog(d) <- paste(w[[2]][2],'duplicarted records from the test data are removed')
+      if (w[[2]][2] > 0) .addLog(d) <- paste(w[[2]][2],'duplicated records from the test data are removed')
     }
     
+    if (nrow(test) == 0) stop('no complete records remain in the test data!')
+    for (n in names(responseType)) test[[n]] <- .checkResponse(test[[n]],responseType[[n]],n,'test')
     test$rID <- (nrow(train)+1):(nrow(test)+nrow(train))
     
     if (!is.null(bg)) {
@@ -760,20 +821,7 @@ setReplaceMethod('.addLog','sdmdata',
       if ("Date/Time" %in% exf@vars@others$type) nt <- exf@vars@others$name[exf@vars@others$type %in% c("Date/Time")]
       if ("group" %in% exf@vars@others$type) ng <- exf@vars@others$name[exf@vars@others$type %in% c("group")]
       if ("Info" %in% exf@vars@others$type) ni <- exf@vars@others$name[exf@vars@others$type %in% c("Info")]
-    } else {
-      w <- !colnames(train) %in% c(nall,'rID')
-      if (any(w)) {
-        nxy <- .which.is.coords(colnames(train)[w])
-        if (!is.null(test) && !.varExist(test,nxy)) nxy <- NULL
-        ww <- unlist(lapply(which(w),function(x) class(train[,x]))) %in% c("POSIXct","POSIXt","Date","yearmon","yearqtr")
-        if (any(ww)) {
-          nt <- colnames(train)[which(w)[which(ww)]]
-          nf <- .excludeVector(nf,nt)
-          nFact <- .excludeVector(nFact,nt)
-        }
-      }
     }
-    
     nf <- .excludeVector(nf,nxy)
     nFact <- .excludeVector(nFact,nxy)
   }
@@ -782,13 +830,23 @@ setReplaceMethod('.addLog','sdmdata',
   if (!is.null(test)) {
     train <- rbind(train[,nall],test[,nall])
     rm(test)
-    species <- .getSpecies(train,nsp,bg=!is.null(bg),id.train = d@groups$training@indices$train,id.test = d@groups$training@indices$test)
+    species <- .getSpecies(train,nsp,responseType=responseType,bg=!is.null(bg),id.train = d@groups$training@indices$train,id.test = d@groups$training@indices$test)
   } else {
     train <- train[,nall]
-    species <- .getSpecies(train,nsp,bg=!is.null(bg))
+    species <- .getSpecies(train,nsp,responseType=responseType,bg=!is.null(bg))
   }
   #----
   
+  # A separate background sample can accompany observed training absences.
+  # Preserve this distinction before the two types of zero become indistinguishable.
+  if (!is.null(bg)) {
+    original <- setdiff(d@groups$training@indices$train,bg)
+    for (sp in names(species)) {
+      attr(species[[sp]],'backgroundIDs') <- bg
+      if (any(species[[sp]]@background %in% original))
+        attr(species[[sp]],'mixedBackground') <- TRUE
+    }
+  }
   if (!is.null(ng)) {
     for (n in ng) {
       ww <- as.character(train[,n])
@@ -847,7 +905,7 @@ setReplaceMethod('.addLog','sdmdata',
   d@species <- species
   d@species.names <- names(species)
   for (n in nFact) train[,n] <- factor(train[,n])
-  if (!is.null(d@features.name)) d@features <- train[,c('rID',nf,nFact)]
+  d@features <- train[,c('rID',nf,nFact),drop=FALSE]
   #---
   d <- .selectData(d)
   
@@ -885,14 +943,20 @@ setReplaceMethod('.addLog','sdmdata',
 #---------
 
 
+# Store only the completed object, including spatial extraction logs.
+.saveSdmData <- function(d,filename,...,overwrite=FALSE) {
+  if (!is.null(filename)) write.sdm(d,filename,overwrite=overwrite)
+  d
+}
+
 if (!isGeneric("sdmData")) {
-  setGeneric("sdmData", function(formula, train, predictors, test,bg, filename, crs,impute,metadata,...)
+  setGeneric("sdmData", function(formula, train, predictors, test,bg, filename, crs,impute,metadata,responseType=NULL,...)
     standardGeneric("sdmData"))
 }
 
 
 setMethod('sdmData', signature(train='data.frame',predictors='missing'), 
-          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute,metadata,...) {
+          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute,metadata,responseType=NULL,...) {
             if(missing(test)) test <- NULL
             if(missing(filename)) filename <- NULL
             if(missing(crs)) crs <- NULL
@@ -944,63 +1008,55 @@ setMethod('sdmData', signature(train='data.frame',predictors='missing'),
             ############
             
             if (inherits(train,'sf')) {
-              
-              if (!.require('sf')) stop('To handle the train data, the package "sf" is required, but it is not installed!')
-              
-              .xy <- .eval('st_coordinates(train)',env = environment())
-              nxy <- colnames(.xy)
-              
-              if (!is.null(test)) {
-                if (inherits(test,'sf')) {
-                  .xyt <- .eval('st_coordinates(test)',env = environment())
-                  nxyt <- colnames(.xyt)
-                  if (ncol(test) == 1) test <- data.frame(SPECIES=rep(1,nrow(test)),.xyt)
-                  else test <- data.frame(as(test,'data.frame')[,-which(colnames(test) == "geometry")],.xyt)
-                  if (all(nxy != nxyt)) {
-                    colnames(test)[unlist(lapply(nxyt,function(x) which(colnames(test) == x)))] <- nxy
-                  } 
-                }
+              # Preserve the response and geometry separately, even with no attributes.
+              v <- vect(train)
+              if (nzchar(terra::crs(v))) crs <- terra::crs(v)
+              nxy <- if (!is.null(formula)) .rmCoordsInFormula(formula,namesOnly=TRUE)
+              if (is.null(nxy)) {
+                used <- unique(c(names(train),names(test)))
+                nxy <- utils::tail(make.unique(c(used,'X','Y')),2)
               }
-              
-              if (!.eval("is.na(st_crs(train))",env = environment())) crs <- .eval("st_crs(train)$wkt",env = environment())
-              
-              if (ncol(train) == 1) test <- data.frame(SPECIES=rep(1,nrow(train)),.xy)
-              else train <- data.frame(as(train,'data.frame')[,-which(colnames(train) == "geometry")],.xy)
-              
-              
-              if (!missing(formula)) {
-                if (!all(nxy %in% all.vars(formula))) {
-                  if ('.' %in% all.vars(formula)) {
-                    ww <- .exFormula(formula,train)
-                    nw <- .excludeVector(colnames(train),c(ww@vars@species,nxy))
-                    if (length(nw) > 0) {
-                      w <- as.character(.exFormula(formula,train,FALSE)@vars@species)
-                      if (length(w) == 0) formula[[2]] <- terms.formula(formula,data=train[,nw])[[2]]
-                      else {
-                        formula[[3]] <- terms.formula(formula,data=train[,nw],simplify = TRUE)[[3]]
-                        if (colnames(train)[1] == 'SPECIES') {
-                          colnames(train)[1] <- w[1]
-                          if (!is.null(test) && colnames(test)[1] == 'SPECIES') colnames(test)[1] <- w[1]
-                        }
-                      }
-                      
-                    }
-                  }
-                  
-                  formula <- update(formula,as.formula(paste('~ . + coords(',paste(nxy,collapse='+'),')',sep='')))
+              .sfTable <- function(x,v) {
+                xy <- crds(v)
+                if (terra::geomtype(v) != 'points' || nrow(xy) != nrow(x)) stop('A single point is required for each record.')
+                if (nzchar(terra::crs(v)) && !is.null(crs) && nzchar(crs)) xy <- .alignXY(xy,terra::crs(v),crs)
+                colnames(xy) <- nxy
+                d <- as.data.frame(x)
+                d[[attr(x,'sf_column')]] <- NULL
+                if (!ncol(d)) {
+                  d <- data.frame(SPECIES=rep(1,nrow(x)))
+                  if (length(formula) == 3) names(d) <- as.character(formula[[2]])[1]
                 }
-              } else formula <- as.formula(paste('~ . + coords(',paste(nxy,collapse='+'),')',sep=''))
-              
+                data.frame(d,xy)
+              }
+              train <- .sfTable(train,v)
+              if (inherits(test,'sf')) test <- .sfTable(test,vect(test))
+              if (is.null(formula)) formula <- as.formula('~ .')
+              if (!all(nxy %in% all.vars(formula))) {
+                if ('.' %in% all.vars(formula)) {
+                  ww <- .exFormula(formula,train)
+                  nw <- .excludeVector(colnames(train),c(ww@vars@species,nxy))
+                  if (!length(nw)) {
+                    formula <- as.formula(paste(paste(ww@vars@species,collapse='+'),'~ coords(',paste(nxy,collapse='+'),')'))
+                  } else {
+                    w <- as.character(.exFormula(formula,train,FALSE)@vars@species)
+                    if (length(w) == 0) formula[[2]] <- terms.formula(formula,data=train[,nw,drop=FALSE])[[2]]
+                    else formula[[3]] <- terms.formula(formula,data=train[,nw,drop=FALSE],simplify=TRUE)[[3]]
+                  }
+                }
+                if (!all(nxy %in% all.vars(formula))) formula <- update(formula,as.formula(paste('~ . + coords(',paste(nxy,collapse='+'),')',sep='')))
+              }
             }
             #----
-            .createSdmdata(train = train, formula = formula, test = test,bg=bg,crs = crs,author=author,website=website,citation=citation,help=help,description=description,date=date,license=license)
+            d <- .createSdmdata(train = train, formula = formula, test = test,bg=bg,crs = crs,author=author,website=website,citation=citation,help=help,description=description,date=date,license=license,responseType=responseType)
+            .saveSdmData(d,filename,...)
           }
 )
 
 #-------  
 
 setMethod('sdmData', signature(formula='data.frame',train='formula',predictors='missing'), 
-          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute,metadata,...) {
+          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute,metadata,responseType=NULL,...) {
             # to make it user friendly
             if(missing(test)) test <- NULL
             if(missing(filename)) filename <- NULL
@@ -1023,12 +1079,12 @@ setMethod('sdmData', signature(formula='data.frame',train='formula',predictors='
             
             #---
             
-            sdmData(formula=train, train=formula,test=test,bg=bg,filename=filename,crs=crs,metadata=metadata,...)
+            sdmData(formula=train, train=formula,test=test,bg=bg,filename=filename,crs=crs,metadata=metadata,responseType=responseType,...)
           }
 )
 
 setMethod('sdmData', signature(formula='data.frame',train='missing',predictors='missing'), 
-          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute,metadata,...) {
+          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute,metadata,responseType=NULL,...) {
             # to make it user friendly
             if(missing(test)) test <- NULL
             if(missing(filename)) filename <- NULL
@@ -1050,12 +1106,12 @@ setMethod('sdmData', signature(formula='data.frame',train='missing',predictors='
             }
             #---
             
-            sdmData(train=formula,test=test,bg=bg,filename=filename,crs=crs,metadata=metadata,...)
+            sdmData(train=formula,test=test,bg=bg,filename=filename,crs=crs,metadata=metadata,responseType=responseType,...)
           }
 )
 
 setMethod('sdmData', signature(train='SpatialPoints',predictors='missing'), 
-          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute=TRUE,metadata=NULL,...) {
+          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute=TRUE,metadata=NULL,responseType=NULL,...) {
             
             if(missing(test)) test <- NULL
             if(missing(filename)) filename <- NULL
@@ -1122,9 +1178,9 @@ setMethod('sdmData', signature(train='SpatialPoints',predictors='missing'),
                   nw <- .excludeVector(colnames(train),c(ww@vars@species,nxy))
                   if (length(nw) > 0) {
                     w <- as.character(.exFormula(formula,train,FALSE)@vars@species)
-                    if (length(w) == 0) formula[[2]] <- terms.formula(formula,data=train[,nw])[[2]]
+                    if (length(w) == 0) formula[[2]] <- terms.formula(formula,data=train[,nw,drop=FALSE])[[2]]
                     else {
-                      formula[[3]] <- terms.formula(formula,data=train[,nw],simplify = TRUE)[[3]]
+                      formula[[3]] <- terms.formula(formula,data=train[,nw,drop=FALSE],simplify = TRUE)[[3]]
                       if (colnames(train)[1] == 'SPECIES') {
                         colnames(train)[1] <- w[1]
                         if (!is.null(test) && colnames(test)[1] == 'SPECIES') colnames(test)[1] <- w[1]
@@ -1166,26 +1222,160 @@ setMethod('sdmData', signature(train='SpatialPoints',predictors='missing'),
             #-----------
             
             
-            .createSdmdata(train = train, formula = formula, test = test,bg=bg,crs = crs,author=author,website=website,citation=citation,help=help,description=description,date=date,license=license) 
-            
+            d <- .createSdmdata(train = train, formula = formula, test = test,bg=bg,crs = crs,author=author,website=website,citation=citation,help=help,description=description,date=date,license=license,responseType=responseType)
+            .saveSdmData(d,filename,...)
           }
 )
 
 
+# Align point coordinates before lookup. A supplied CRS applies only to unlabelled points.
+.knownCRS <- function(x) {
+  # terra::crs on legacy sp and raster objects can return a CRS object.
+  if (inherits(x,'CRS')) {
+    wkt <- sp::wkt(x)
+    x <- if (length(wkt) && !is.na(wkt) && nzchar(wkt)) wkt else x@projargs
+  }
+  is.character(x) && length(x) == 1 && !is.na(x) && nzchar(trimws(x))
+}
+.pointCRS <- function(source,supplied=NULL,label='train') {
+  if (.knownCRS(source)) return(source)
+  if (is.null(supplied) || (length(supplied) == 1 && is.na(supplied))) return('')
+  if (is.character(supplied) && length(supplied) == 1 && !nzchar(trimws(supplied))) return('')
+  if (!.knownCRS(supplied)) stop(paste('Invalid CRS for',label,'points.'))
+  source <- try(suppressWarnings(terra::crs(supplied)),silent=TRUE)
+  if (inherits(source,'try-error') || !.knownCRS(source)) stop(paste('Invalid CRS for',label,'points.'))
+  source
+}
+# Without a raster CRS, two labelled point sets in different systems cannot
+# both use their original coordinates for the same grid.
+.checkPointCRS <- function(train,test,target) {
+  if (!.knownCRS(target) && .knownCRS(train) && .knownCRS(test) && !terra::same.crs(train,test))
+    stop('Training and test points use different CRSs. Define the predictor raster CRS before extracting values.')
+}
+# Keep a declared point CRS when all stored coordinates come from labelled
+# points in the same CRS. Never assign that CRS to an unlabelled raster.
+.storedPointCRS <- function(target,source,test,bg) {
+  if (.knownCRS(target)) return(target)
+  if (!is.null(bg) || !.knownCRS(source) || (!is.null(test) && !.knownCRS(test))) return('')
+  source
+}
+
+# These checks flag suspicious overlap. They cannot establish a CRS.
+.pointRisk <- function(cells,source,target,xy,predictors) {
+  inside <- sum(!is.na(cells))
+  total <- length(cells)
+  if (!is.null(xy)) {
+    finite <- is.finite(xy[,1]) & is.finite(xy[,2])
+    total <- sum(finite)
+  }
+  if (inside*2 < total) return(paste('Only',inside,'of',total,'finite locations fall inside the grid.'))
+  if (is.null(xy) || is.null(predictors)) return(NULL)
+  bounds <- as.vector(terra::ext(predictors))
+  width <- bounds[2]-bounds[1]
+  height <- bounds[4]-bounds[3]
+  # Allow a small margin around the poles and 0 to 360 longitude grids.
+  if (.knownCRS(source)) {
+    if (isTRUE(terra::is.lonlat(source)) &&
+        (width>361 || bounds[3]< -91 || bounds[4]>91))
+      return('The grid extent is inconsistent with longitude and latitude in degrees.')
+    return(NULL)
+  }
+  xr <- range(xy[finite,1])
+  yr <- range(xy[finite,2])
+  angular <- all(abs(xr)<=360) && all(abs(yr)<=90)
+  if (.knownCRS(target) && isTRUE(terra::is.lonlat(target))) {
+    if (!angular) return('Some point coordinates are outside the longitude and latitude range.')
+  } else if (angular && (width>3600 || height>1800) &&
+             diff(xr)<width/100 && diff(yr)<height/100) {
+    return('The points resemble degrees but occupy less than one percent of each grid axis. Check for a difference in units.')
+  }
+  NULL
+}
+
+# Check actual cells, not the bounding rectangle of the point cloud.
+.pointOverlap <- function(cells,source,target,label,xy=NULL,predictors=NULL) {
+  if (!any(!is.na(cells))) stop(paste('No spatial overlap between',label,'records and the predictors. Check the coordinates and CRS.'))
+  if (.knownCRS(source) && .knownCRS(target)) return(list())
+  msg <- paste('Missing CRS for',if (.knownCRS(source)) 'the predictor raster.' else
+               if (.knownCRS(target)) paste(label,'points.') else paste(label,'points and the predictor raster.'),
+               'Using overlapping',label,'coordinates without transformation.')
+  risk <- .pointRisk(cells,source,target,xy,predictors)
+  if (!is.null(risk)) {
+    msg <- paste(msg,risk,'Check that the coordinate systems match.')
+    warning(msg,call.=FALSE)
+  }
+  list(msg)
+}
+
+.alignXY <- function(xy,source,target) {
+  if (!is.numeric(xy) || ncol(xy) != 2) stop('Point coordinates must be numeric x and y values.')
+  if (!.knownCRS(source) || !.knownCRS(target)) return(xy)
+  if (!terra::same.crs(source,target)) {
+    w <- is.finite(xy[,1]) & is.finite(xy[,2])
+    if (any(w)) {
+      z <- terra::project(xy[w,,drop=FALSE],from=source,to=target)
+      if (nrow(z) != sum(w) || any(!is.finite(z))) stop('Some points could not be projected to the predictor CRS.')
+      xy[w,] <- z
+    }
+  }
+  xy
+}
+#---------
+.rasterPointData <- function(x,predictors,source,label,impute,po,nxy) {
+  target <- crs(predictors)
+  if (inherits(x,'SpatVector')) {
+    xy <- crds(x)
+    if (terra::geomtype(x) != 'points' || nrow(xy) != nrow(x)) stop('A single point is required for each record.')
+    if (po) d <- data.frame(SPECIES=rep(1,nrow(xy)))
+    else {
+      d <- as.data.frame(x)
+      if (!ncol(d)) stop(paste('No species information in',label,'data.'))
+      # The geometry is authoritative if old coordinate columns are also present.
+      d <- d[,!names(d) %in% nxy,drop=FALSE]
+    }
+  } else if (is.data.frame(x)) {
+    cols <- c('x','y')
+    if (!all(cols %in% names(x))) stop('The test table must contain x and y coordinates.')
+    xy <- as.matrix(x[,cols,drop=FALSE])
+    d <- x[,!names(x) %in% cols,drop=FALSE]
+  } else stop('test data should be a data.frame or a SpatVector.')
+  xy <- .alignXY(xy,source,target)
+  colnames(xy) <- nxy
+  cells <- cellFromXY(predictors,xy)
+  keep <- !is.na(cells)
+  log <- .pointOverlap(cells,source,target,label,xy,predictors)
+  if (!all(keep)) {
+    log <- c(log,paste(sum(!keep),'records were removed from the',label,'dataset outside the predictor extent.'))
+    d <- d[keep,,drop=FALSE]
+    xy <- xy[keep,,drop=FALSE]
+    cells <- cells[keep]
+  }
+  p <- predictors[cells]
+  w <- which(!stats::complete.cases(p))
+  if (length(w) && impute == 'neighbor') {
+    p <- .imputeNeighbours(predictors,cells,p,w)
+    w <- which(!stats::complete.cases(p))
+  }
+  if (length(w)) {
+    log <- c(log,paste(length(w),'records were removed from the',label,'dataset because of missing predictor values.'))
+    d <- d[-w,,drop=FALSE]
+    xy <- xy[-w,,drop=FALSE]
+    p <- p[-w,,drop=FALSE]
+  }
+  w <- names(d) %in% names(p)
+  if (any(w)) {
+    log <- c(log,paste('Variables already present in predictors were removed from',label,'data:',paste(names(d)[w],collapse=', ')))
+    d <- d[,!w,drop=FALSE]
+  }
+  list(data=data.frame(d,xy),predictors=p,log=log)
+}
+#---------
 setMethod('sdmData', signature(train='SpatialPoints',predictors='Raster'), 
-          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute,metadata=NULL,...) {
+          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute,metadata=NULL,responseType=NULL,...) {
             if(missing(test)) test <- NULL
             if(missing(filename)) filename <- NULL
             if(missing(crs)) crs <- NULL
-            else {
-              if (is.character(crs)) {
-                if (crs(train,asText=TRUE) == "" || is.na(crs(train,asText=TRUE))) crs(train) <- crs
-                #---
-                if (!is.null(test) && inherits(test,'Spatial') && is.na(crs(test,asText=TRUE))) crs(test) <- crs
-              }
-            }
-            
-            
+
             if(missing(bg)) bg <- NULL
             if(missing(metadata)) metadata <- NULL
             #---
@@ -1206,49 +1396,52 @@ setMethod('sdmData', signature(train='SpatialPoints',predictors='Raster'),
             if (!.sdmOptions$getOption('sdmLoaded')) suppressMessages(.addMethods())
             #---
             #-----------------------
-            if (!is.na(projection(train))) crs <- projection(train)
-            else {
-              if (!is.null(crs) && is.character(crs)) projection(train) <- crs
-              else if (projection(predictors) != "" && !is.na(projection(predictors))) {
-                projection(train) <- projection(predictors)
-              }
+            # Keep the original point CRS until both input tables have been aligned.
+            .spCRS <- function(x) {
+              p <- sp::wkt(x)
+              if (!length(p) || is.na(p) || p == "") p <- projection(x)
+              if (.knownCRS(p)) p else ''
             }
-            #-----
-            
-            
-            #----
-            testc <- as.character(class(test))
-            trainc <- as.character(class(train))
-            
-            errLog <- list()
-            
+            target <- .spCRS(predictors)
+            source <- .pointCRS(.spCRS(train),crs,'train')
             nxy <- coordnames(train)[1:2]
+            if (any(nxy %in% names(predictors)) ||
+                (!missing(formula) && length(formula)==3 && any(nxy %in% all.vars(formula[[2]])))) {
+              stop('Coordinate names must differ from response and raster layer names.')
+            }
+            .spTable <- function(x,from) {
+              xy <- coordinates(x)[,1:2,drop=FALSE]
+              colnames(xy) <- nxy
+              xy <- .alignXY(xy,from,target)
+              if (inherits(x,'SpatialPointsDataFrame')) {
+                # Coordinate attributes can still contain the original (unprojected) values.
+                w <- !colnames(x@data) %in% nxy
+                data.frame(x@data[,w,drop=FALSE],xy,check.names=FALSE)
+              } else as.data.frame(xy)
+            }
+            #----
+            trainc <- as.character(class(train))
+            errLog <- list()
             wF <- is.factor(predictors)
-           
+
             if (!is.null(test)) {
               if (inherits(test,'SpatialPoints')) {
-                
-                if (is.na(projection(test))) {
-                  if (!is.na(projection(train))) projection(test) <- projection(train)
-                  else if (!is.na(projection(predictors))) projection(test) <- projection(predictors)
-                }
-                
-                
-                nxyt <- coordnames(test)
-                if (testc == 'SpatialPointsDataFrame') test <- as(test,'data.frame')
-                else test <- data.frame(coordinates(test))
-                if (all(nxy != nxyt)) {
-                  colnames(test)[unlist(lapply(nxyt,function(x) which(colnames(test) ==x)))] <- nxy
-                } 
-              } else if (!is.data.frame(test)) stop('test data should be a data.frame or in the same class as the train data!')
-              
+                from <- .pointCRS(.spCRS(test),crs,'test')
+                test <- .spTable(test,from)
+              } else if (is.data.frame(test)) {
+                if (!all(nxy %in% colnames(test))) stop('the coordinate names in the train and test datasets do not match!')
+                from <- .pointCRS(NULL,crs,'test')
+                test[,nxy] <- .alignXY(as.matrix(test[,nxy,drop=FALSE]),from,target)
+              } else stop('test data should be a data.frame or in the same class as the train data!')
+
               if (nxy[1] %in% colnames(test) & nxy[2] %in% colnames(test)) {
-                cells <- cellFromXY(predictors,test[,nxy])
+                .checkPointCRS(source,from,target)
+                cells <- cellFromXY(predictors,test[,nxy,drop=FALSE])
+                errLog <- .pointOverlap(cells,from,target,'test',test[,nxy,drop=FALSE],predictors)
                 cNA <- is.na(cells)
                 if (any(cNA)) {
-                  if (all(cNA)) stop('Test dataset has no overlap with the predictors...!')
                   wNA <- which(cNA)
-                  test <- test[-wNA,]
+                  test <- test[-wNA,,drop=FALSE]
                   cells <- cells[-wNA]
                   errLog <- c(errLog,paste(length(wNA),'records were removed from the test dataset because of no overlap with the predictors.'))
                   rm(wNA)
@@ -1269,15 +1462,14 @@ setMethod('sdmData', signature(train='SpatialPoints',predictors='Raster'),
             
             
             
-            if (trainc == 'SpatialPointsDataFrame') train <- as(train,'data.frame')
-            else train <- coordinates(train)
-            
-            cells <- cellFromXY(predictors,train[,nxy])
+            train <- .spTable(train,source)
+            crs <- .storedPointCRS(target,source,if (!is.null(test)) from,bg)
+            cells <- cellFromXY(predictors,train[,nxy,drop=FALSE])
+            errLog <- c(errLog,.pointOverlap(cells,source,target,'train',train[,nxy,drop=FALSE],predictors))
             cNA <- is.na(cells)
             if (any(cNA)) {
-              if (all(cNA)) stop('Train data has no overlap with the predictors...!')
               wNA <- which(cNA)
-              train <- train[-wNA,]
+              train <- train[-wNA,,drop=FALSE]
               cells <- cells[-wNA]
               errLog <- c(errLog,paste(length(wNA),'records were removed from the train dataset as they had no overlap with the predictors.'))
             }
@@ -1307,8 +1499,8 @@ setMethod('sdmData', signature(train='SpatialPoints',predictors='Raster'),
                     ww <- .exFormula(formula,train)
                     nw <- .excludeVector(colnames(train),c(ww@vars@species,nxy))
                     w <- as.character(.exFormula(formula,train,FALSE)@vars@species)
-                    if (length(w) == 0) formula[[2]] <- terms.formula(formula,data=train[,nw])[[2]]
-                    else formula[[3]] <- terms.formula(formula,data=train[,nw],simplify = TRUE)[[3]]
+                    if (length(w) == 0) formula[[2]] <- terms.formula(formula,data=train[,nw,drop=FALSE])[[2]]
+                    else formula[[3]] <- terms.formula(formula,data=train[,nw,drop=FALSE],simplify = TRUE)[[3]]
                   }
                   formula <- update(formula,as.formula(paste('~ . + coords(',paste(nxy,collapse='+'),')',sep='')))
                 }
@@ -1321,6 +1513,7 @@ setMethod('sdmData', signature(train='SpatialPoints',predictors='Raster'),
                   errLog <- c(errLog,'WARNING: While SpatialPoints can be used for only 1 species, more names are defined in the formula! The first name is considered!')
                   w <- ww[1]
                 } else if (length(ww) == 0) w <- 'SPECIES'
+                else w <- ww[1]
                 
                 if (!all(nxy %in% all.vars(formula))) {
                   
@@ -1352,7 +1545,7 @@ setMethod('sdmData', signature(train='SpatialPoints',predictors='Raster'),
               if (inherits(bg,'list')) {
                 ww <- .exFormula(formula,train)
                 #--
-                #--- .p (presence locations; only needed for gDist method)
+                # Training presence locations for distance sampling or explicit exclusion.
                 nsp <- ww@vars@species # name of species
                 if (length(nsp) > 0) {
                   w <- c()
@@ -1405,29 +1598,21 @@ setMethod('sdmData', signature(train='SpatialPoints',predictors='Raster'),
             license <- metadata[['license']]
             #-----------
             
-            d <- .createSdmdata(train = train, formula = formula, test = test,bg=bg,crs = crs,author=author,website=website,citation=citation,help=help,description=description,date=date,license=license)
+            d <- .createSdmdata(train = train, formula = formula, test = test,bg=bg,crs = crs,author=author,website=website,citation=citation,help=help,description=description,date=date,license=license,responseType=responseType)
             
             if (length(errLog) > 0) {
               for (i in seq_along(errLog)) .addLog(d) <- errLog[[i]]
             }
-            d
+            .saveSdmData(d,filename,...)
           }
 )
 #-----------
 setMethod('sdmData', signature(train='SpatVector',predictors='SpatRaster'), 
-          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute=TRUE,metadata=NULL,...) {
+          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute=TRUE,metadata=NULL,responseType=NULL,...) {
             if(missing(test)) test <- NULL
             if(missing(filename)) filename <- NULL
             
             if(missing(crs)) crs <- NULL
-            else {
-              if (is.character(crs)) {
-                if (crs(train,proj=TRUE) == "" || is.na(crs(train,proj=TRUE))) crs(train) <- crs
-                #---
-                if (!is.null(test) && inherits(test,'SpatVector') && crs(test,proj=TRUE) == "") crs(test) <- crs
-              }
-            }
-            
             if(missing(bg)) bg <- NULL
             if(missing(metadata)) metadata <- NULL
             
@@ -1439,7 +1624,7 @@ setMethod('sdmData', signature(train='SpatVector',predictors='SpatRaster'),
               else impute <- "none"
             } else if (is.character(impute)) {
               if (impute %in% c('neigh','neighbor','neighbour','neighCell')) impute <- 'neighbor'
-              else {
+              else if (impute != 'none') {
                 warning('Currently, the only available imputation method is "neighbor", so the impute is changed to it...')
                 impute <- 'neighbor'
               }
@@ -1448,237 +1633,46 @@ setMethod('sdmData', signature(train='SpatVector',predictors='SpatRaster'),
             #---
             if (!.sdmOptions$getOption('sdmLoaded')) suppressMessages(.addMethods())
             #---
+            nxy <- c('x','y')
+            .PO <- ncol(train) == 0
+            if (inherits(test,'sf') || inherits(test,'SpatialPoints')) test <- vect(test)
+            # Preserve a response or predictor called x or y when assigning geometry.
+            vars <- names(predictors)
+            if (!missing(formula)) {
+              if (length(formula) == 3) vars <- c(vars,all.vars(formula[[2]]))
+              if (is.null(.rmCoordsInFormula(formula,namesOnly=TRUE))) {
+                vars <- c(vars,intersect(all.vars(formula),names(train)))
+              }
+            }
+            if (any(nxy %in% vars)) {
+              used <- unique(c(names(train),names(test),vars))
+              nxy <- utils::tail(make.unique(c(used,'.sdmX','.sdmY')),2)
+            }
+            # A missing cell in an unrequested layer must not trigger imputation.
+            pointLayers <- predictors
+            if (!missing(formula) && !is.null(formula)) {
+              rhs <- all.vars(formula[[length(formula)]])
+              layers <- intersect(names(predictors),rhs)
+              if (!'.' %in% rhs && length(layers)) pointLayers <- predictors[[layers]]
+            }
+            .testPO <- .PO && inherits(test,'SpatVector') && ncol(test) == 0
             errLog <- list()
-            #----
-            #-----------------------
-            if (crs(train) != "" && !is.na(crs(train))) crs <- crs(train)
-            else {
-              if (!is.null(crs) && is.character(crs)) crs(train) <- crs
-              else if (crs(predictors) != "" && !is.na(crs(predictors))) {
-                crs(train) <- crs(predictors)
-              }
-            }
-            #-----
-            
-            nxy <- colnames(crds(train))
-            wF <- is.factor(predictors)
-            
+            source <- .pointCRS(crs(train),crs,'train')
             if (!is.null(test)) {
-              if (inherits(test,'SpatVector')) {
-                
-                if (crs(test) == "" || is.na(crs(test))) {
-                  if (crs(train) != "" && !is.na(crs(train))) crs(test) <- crs(train)
-                  else if (crs(predictors) != "" && !is.na(crs(predictors))) crs(test) <- crs(predictors)
-                }
-                
-                testXY <- crds(test)
-                test.df <- as.data.frame(test)
-                
-                if (nrow(test.df) == 0) stop('The independent "test" dataset has NO species information (has ONLY spatial coordinates)...!')
-                
-                if (all(nxy %in% colnames(test.df))) {
-                  w <- which(colnames(test.df) %in% nxy)
-                  test.df[,-w]
-                }
-                
-                test.df <- data.frame(test.df,testXY)
-                
-                rm(testXY)
-                
-              } else if (is.data.frame(test)) {
-                if (!all(nxy %in% colnames(test))) {
-                  #warning('The records in test data have no coordinates!')
-                  errLog <- c(errLog,'The test dataset has no coordinates!')
-                }
-                test.df <- test
-              } else stop('test data should be either a data.frame or with the same class as the train data!')
-              
-              if (nxy[1] %in% colnames(test.df) & nxy[2] %in% colnames(test.df)) {
-                cells <- cellFromXY(predictors,test.df[,nxy])
-                cNA <- is.na(cells)
-                
-                if (any(cNA)) {
-                  
-                  if (all(cNA)) {
-                    if (inherits(test,'SpatVector')) {
-                      if ((crs(predictors,proj=TRUE) != "" && crs(test,proj=TRUE) != "") && (crs(predictors,proj=TRUE) != crs(test,proj=TRUE))) {
-                        test <- project(test,predictors)
-                        cells <- cellFromXY(predictors,geom(test)[,3:4])
-                        cNA <- is.na(cells)
-                        if (all(cNA)) stop('No spatial overlap between records in the "test" dataset and the predictors...!')
-                        else {
-                          test.df <- as.data.frame(test)
-                          if (all(nxy %in% colnames(test.df))) {
-                            w <- which(colnames(test.df) %in% nxy)
-                            test.df[,-w]
-                          }
-                          
-                          test.df <- data.frame(test.df,geom(test)[,3:4])
-                        }
-                      } else stop('No spatial overlap between records in the "test" dataset and the predictors...!')
-                    } else stop('No spatial overlap between records in the "test" dataset and the predictors...!')
-                  }
-                  
-                  wNA <- which(cNA)
-                  test <- test[-wNA,]
-                  test.df <- test.df[-wNA,]
-                  cells <- cells[-wNA]
-                  errLog <- c(errLog,paste(length(wNA),'records were removed from the test dataset because of they were located outside of the bounding box (extent) of the predictors.'))
-                  rm(wNA)
-                }
-                rm(cNA)
-                #---------
-                
-                
-                test.p <- data.frame(predictors[cells])
-                #if (!any(wF)) test.p <- data.frame(predictors[cells])
-                #else test.p <- .Extract(predictors,cells,which(wF))
-                rm(cells)
-                #colnames(test.p) <- names(predictors)
-                
-                wNA <- which(apply(test.p,1,function(x) any(is.na(x)))) 
-                
-                if (length(wNA) > 0) {
-                  #---- imputation method: "neighbor"
-                  if (impute == "neighbor") {
-                    for (w in wNA) {
-                      .cxy <- cellFromXY(predictors,test.df[w,nxy])
-                      if (!is.na(.cxy)) {
-                        .nec <- .getNeighCellRandom(.cxy,predictors)
-                        if (!is.na(.nec)) {
-                          x <- predictors[.nec]
-                          if (all(!is.na(x[1,]))) {
-                            test.p[w,names(x)] <- x
-                          }
-                        }
-                      }
-                    }
-                    #-------
-                    wNA <- which(apply(test.p,1,function(x) any(is.na(x)))) 
-                    if (length(wNA) > 0) {
-                      test <- test[-wNA,]
-                      test.p <- test.p[-wNA,]
-                      test.df <- test.df[-wNA,]
-                      errLog <- c(errLog,paste(length(wNA),'records were removed from the test dataset because they were located on cells with missing values (NA) in the predictors.'))
-                    }
-                  } else {
-                    test <- test[-wNA,]
-                    test.p <- test.p[-wNA,]
-                    test.df <- test.df[-wNA,]
-                    errLog <- c(errLog,paste(length(wNA),'records were removed from the test dataset because they were located on cells with missing values (NA) in the predictors.'))
-                  }
-                }
-                #----
-                
-                
-                w <- colnames(test.df) %in% colnames(test.p)
-                if (any(w)) {
-                  test.df <- test.df[,colnames(test.df)[!w]]
-                  test <- test[,names(test)[!w]]
-                  errLog <- c(errLog,paste('WARNING: The variables',colnames(test.df)[w],'were removed from the test dataset as they exist in the predictors as well.'))
-                }
-              } else stop('the coordinate names in the train and test datasets do not match!')
-              
+              from <- .pointCRS(if (inherits(test,'SpatVector')) crs(test) else NULL,crs,'test')
+              .checkPointCRS(source,from,crs(predictors))
+              z <- .rasterPointData(test,pointLayers,from,'test',impute,.testPO,nxy)
+              test.df <- z$data
+              test.p <- z$predictors
+              errLog <- z$log
             }
-            #-----------------------
-            #-----------------------
-            
-            
-            .PO <- FALSE # defined to separate between SpatVectors without and With attributes (case of SpatialPoints vs SpatialPointsDataFrame)
-            
-            trainXY <- crds(train)
-            
-            if (dim(train)[2] == 0) {
-              train$SPECIES <- 1
-              .PO <- TRUE
-            }
-            
-            train.df <- as(train,'data.frame')
-            train.df <- data.frame(train.df,trainXY)
-            
-            cells <- cellFromXY(predictors,trainXY)
-            cNA <- is.na(cells)
-            
-            if (any(cNA)) {
-              if (all(cNA)) {
-                
-                if ((crs(predictors,proj=TRUE) != "" && crs(train,proj=TRUE) != "") && (crs(predictors,proj=TRUE) != crs(train,proj=TRUE))) {
-                  train <- project(train,predictors)
-                  cells <- cellFromXY(predictors,crds(train))
-                  cNA <- is.na(cells)
-                  if (all(cNA)) stop('No spatial overlap between records in the "train" dataset and the predictors...!')
-                  else {
-                    warning('The species dataset has a different CRS than the predictors dataset; so it is projected to the CRS of "predictors"...!')
-                    train.df <- as.data.frame(train)
-                    if (all(nxy %in% colnames(train.df))) {
-                      w <- which(colnames(train.df) %in% nxy)
-                      train.df[,-w]
-                    }
-                    
-                    train.df <- data.frame(train.df,crds(train))
-                  }
-                } else stop('No spatial overlap between records in the "train" dataset and the predictors...!')
-                
-              }
-              wNA <- which(cNA)
-              train <- train[-wNA,]
-              train.df <- train.df[-wNA,]
-              cells <- cells[-wNA]
-              errLog <- c(errLog,paste(length(wNA),'records were removed from the "train" dataset because of they were located outside of the bounding box (extent) of the predictors.'))
-            }
-            rm(cNA)
-            
-            
-            train.p <- predictors[cells]
-            
-            rm(cells)
-            
-            
-            #---
-            wNA <- which(apply(train.p,1,function(x) any(is.na(x)))) 
-            
-            if (length(wNA) > 0) {
-              #---- imputation method: "neighbor"
-              if (impute == "neighbor") {
-                for (w in wNA) {
-                  .cxy <- cellFromXY(predictors,train.df[w,nxy])
-                  if (!is.na(.cxy)) {
-                    .nec <- .getNeighCellRandom(.cxy,predictors)
-                    if (!is.na(.nec)) {
-                      x <- predictors[.nec]
-                      if (all(!is.na(x[1,]))) {
-                        train.p[w,names(x)] <- x
-                      }
-                    }
-                  }
-                }
-                #-------
-                wNA <- which(apply(train.p,1,function(x) any(is.na(x)))) 
-                if (length(wNA) > 0) {
-                  train <- train[-wNA,]
-                  train.p <- train.p[-wNA,]
-                  train.df <- train.df[-wNA,]
-                  errLog <- c(errLog,paste(length(wNA),'records were removed from the "train" dataset because they were located on cells with missing values (NA) in the predictors.'))
-                }
-              } else {
-                train <- train[-wNA,]
-                train.p <- train.p[-wNA,]
-                train.df <- train.df[-wNA,]
-                errLog <- c(errLog,paste(length(wNA),'records were removed from the "train" dataset because they were located on cells with missing values (NA) in the predictors.'))
-              }
-            }
-            #----
-            #---------
-            
-            
-            
-            w <- colnames(train.df) %in% colnames(train.p)
-            if (any(w)) {
-              train.df <- train.df[,colnames(train.df)[!w]]
-              train <- train[,names(train)[!w]]
-              errLog <- c(errLog,paste('WARNING: The variables',colnames(train)[w],'were removed from the train dataset as they exist in the predictors as well.'))
-            }
-            #######################################################
+            z <- .rasterPointData(train,pointLayers,source,'train',impute,.PO,nxy)
+            train.df <- z$data
+            train.p <- z$predictors
+            errLog <- c(errLog,z$log)
+            crs <- .storedPointCRS(crs(predictors),source,if (!is.null(test)) from,bg)
+            rm(z)
+            #-----------
             if (!.PO) {
               train <- data.frame(train.df,train.p)
               #rm(train.p,train.df)
@@ -1695,8 +1689,8 @@ setMethod('sdmData', signature(train='SpatVector',predictors='SpatRaster'),
                     nw <- .excludeVector(colnames(train),c(ww@vars@species,nxy))
                     w <- as.character(.exFormula(formula,train,FALSE)@vars@species)
                     nw <- nw[nw %in% colnames(train.p)]
-                    if (length(w) == 0) formula[[2]] <- terms.formula(formula,data=train[,nw])[[2]]
-                    else formula[[3]] <- terms.formula(formula,data=train[,nw],simplify = TRUE)[[3]]
+                    if (length(w) == 0) formula[[2]] <- terms.formula(formula,data=train[,nw,drop=FALSE])[[2]]
+                    else formula[[3]] <- terms.formula(formula,data=train[,nw,drop=FALSE],simplify = TRUE)[[3]]
                   }
                   formula <- update(formula,as.formula(paste('~ . + coords(',paste(nxy,collapse='+'),')',sep='')))
                 }
@@ -1709,8 +1703,7 @@ setMethod('sdmData', signature(train='SpatVector',predictors='SpatRaster'),
                   errLog <- c(errLog,'WARNING: While SpatialPoints can be used for only 1 species, more names are defined in the formula! The first name is considered!')
                   w <- ww[1]
                 } else if (length(ww) == 0) w <- 'SPECIES'
-                
-                names(train) <- w
+                else w <- ww[1]
                 
                 if (!all(nxy %in% all.vars(formula))) {
                   
@@ -1725,17 +1718,13 @@ setMethod('sdmData', signature(train='SpatVector',predictors='SpatRaster'),
                 w <- 'SPECIES'
               }
               
-              train <- data.frame(train)
-              #colnames(train)[1] <- w
-              train <- data.frame(train,train.p)
-              
-              
+              colnames(train.df)[1] <- w
+              train <- data.frame(train.df,train.p)
+
               if (!is.null(test)) {
+                if (.testPO) colnames(test.df)[1] <- w
                 test <- data.frame(test.df,test.p)
                 rm(test.p,test.df)
-                #test <- data.frame(SPECIES=rep(1,nrow(test)),test,test.p)
-                #colnames(test)[1] <- w
-                rm(test.p)
               }
             } 
             #--------------------------
@@ -1745,7 +1734,7 @@ setMethod('sdmData', signature(train='SpatVector',predictors='SpatRaster'),
               if (inherits(bg,'list')) {
                 ww <- .exFormula(formula,train)
                 #--
-                #--- .p (presence locations; only needed for gDist method)
+                # Training presence locations for distance sampling or explicit exclusion.
                 nsp <- ww@vars@species # name of species
                 if (length(nsp) > 0) {
                   w <- c()
@@ -1795,58 +1784,47 @@ setMethod('sdmData', signature(train='SpatVector',predictors='SpatRaster'),
             license <- metadata[['license']]
             #-----------
             
-            d <- .createSdmdata(train = train, formula = formula, test = test,bg=bg,crs = crs,author=author,website=website,citation=citation,help=help,description=description,date=date,license=license)
+            d <- .createSdmdata(train = train, formula = formula, test = test,bg=bg,crs = crs,author=author,website=website,citation=citation,help=help,description=description,date=date,license=license,responseType=responseType)
             
             if (length(errLog) > 0) {
               for (i in seq_along(errLog)) .addLog(d) <- errLog[[i]]
             }
-            d
+            .saveSdmData(d,filename,...)
           }
 )
 #---------
 
 setMethod('sdmData', signature(train='data.frame',predictors='SpatRaster'), 
-          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute=TRUE,metadata=NULL,...) {
+          function(formula,train,predictors,test=NULL,bg=NULL,filename=NULL,crs=NULL,impute=TRUE,metadata=NULL,responseType=NULL,...) {
             if(missing(test)) test <- NULL
             if(missing(filename)) filename <- NULL
-            if(missing(crs) || !is.character(crs)) crs <- ""
+            if(missing(crs)) crs <- NULL
             
             if(missing(bg)) bg <- NULL
             if(missing(metadata)) metadata <- NULL
             
-            # the current imputation method is "neighbor"!
-            if(missing(impute)) impute <- "neighbor"
-            else if (is.null(impute)) impute <- "none"
-            else if (is.logical(impute)) {
-              if (impute) impute <- "neighbor"
-              else impute <- "none"
-            } else if (is.character(impute)) {
-              if (impute %in% c('neigh','neighbor','neighbour','neighCell')) impute <- 'neighbor'
-              else {
-                warning('Currently, the only available imputation method is "neighbor", so the impute is changed to it...')
-                impute <- 'neighbor'
-              }
-            }
+            # Pass impute unchanged. The SpatVector method handles it once.
             #---
             if (inherits(train,'sf')) {
               
               train <- vect(train)
               
               if (!is.null(test)) {
-                if (inherits(test,'sf')) {
+                if (inherits(test,'sf') || inherits(test,'SpatialPoints')) {
                   test <- vect(test)
-                } else if (inherits(train,'data.frame')) {
+                } else if (inherits(test,'data.frame')) {
                   nxy <- .which.is.coords(colnames(test))
-                  test <- vect(test,geom=nxy)
-                } else stop('(Independent) test data should be either data.frame (with coordinates) or a spatial points object (e.g., SpatVector, sf, SpatialPoints)')
+                  from <- .pointCRS(NULL,crs,'test')
+                  test <- vect(test,geom=nxy,crs=from)
+                } else if (!inherits(test,'SpatVector')) stop('(Independent) test data should be either data.frame (with coordinates) or a spatial points object (e.g., SpatVector, sf, SpatialPoints)')
               }
               
             } else {
               if (!missing(formula)) {
-                .tmp <- cbind(train[1:5,],spatSample(predictors,size=5,na.rm=TRUE))
-                ww <- .exFormula(formula,.tmp)
-                if (!is.null(ww@vars@others) && "x_coordinate" %in% ww@vars@others$type) {
-                  nxy <- ww@vars@others$name[c(which(ww@vars@others$type == "x_coordinate"),which(ww@vars@others$type == "y_coordinate"))]
+                crs <- .pointCRS(NULL,crs,'train')
+                # Read only the coordinate term. No raster sampling is required.
+                nxy <- .rmCoordsInFormula(formula,namesOnly=TRUE)
+                if (length(nxy) == 2) {
                   train <- vect(train,geom=nxy,crs=crs)
                   
                   if (!is.null(test)) {
@@ -1865,6 +1843,13 @@ setMethod('sdmData', signature(train='data.frame',predictors='SpatRaster'),
             #----
             }
             
-            sdmData(formula=formula, train=train,predictors=predictors,test=test,bg=bg,filename=filename,crs=crs,metadata=metadata,impute=impute,...)
+            sdmData(formula=formula, train=train,predictors=predictors,test=test,bg=bg,filename=filename,crs=crs,metadata=metadata,impute=impute,responseType=responseType,...)
           }
 )
+
+# sf objects use S3 data.frame inheritance, which S4 method selection may not see.
+if (!isClass('sf')) setOldClass('sf')
+setMethod('sdmData',signature(train='sf',predictors='missing'),
+          getMethod('sdmData',signature(train='data.frame',predictors='missing')))
+setMethod('sdmData',signature(train='sf',predictors='SpatRaster'),
+          getMethod('sdmData',signature(train='data.frame',predictors='SpatRaster')))

@@ -1,19 +1,29 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  Oct. 2016
-# Last Update : Oct. 2024
-# Version 3.9
+# Date (last update):  Dec. 2026
+# Version 3.17
 # Licence GPL v3
 #-------------------
 
 
-.ent <- function(x,...) {
-  if (all(is.na(x))) return(NA)
-  n1 <- length(which(x == 1))
-  n0 <- length(which(x == 0))
-  x <- c(n0,n1)/(n1+n0)
-  if (any(x == 0)) {
-    return (0)
-  } else return(- sum(x*log(x)) / log(2))
+# Count votes by model within a block. A missing prediction casts no vote.
+.ensembleVotes <- function(x,w,method) {
+  yes <- n <- numeric(nrow(x))
+  for (j in seq_len(ncol(x))) {
+    p <- x[,j]
+    ok <- is.finite(p)
+    n <- n + ok
+    yes <- yes + (ok & p >= w[j])
+  }
+  n[n==0] <- NA_real_
+  p <- yes / n
+  if (method=='pa') return(p)
+  h <- rep(NA_real_,length(p))
+  h[p %in% c(0,1)] <- 0
+  i <- which(p>0 & p<1)
+  v <- p[i]
+  h[i] <- -v*log2(v) - (1-v)*log2(1-v)
+  h
 }
 
 
@@ -21,42 +31,19 @@
 #--------
 
 .getWeights <- function(x, mi, wtest, id, stat, opt) {
-  mi <- mi[mi$modelID %in% id,]
-  if (all(mi[,wtest[1]])) {
-    weight <- getEvaluation(x,id = id,wtest = wtest[1],stat = stat,opt = opt)[,2]
-  } else {
-    id1 <- mi$modelID[mi[,wtest[1]]]
-    if (length(wtest) > 1) {
-      w <- which(!mi[,wtest[1]])
-      if (any(mi[w,wtest[2]])) {
-        id2 <- mi$modelID[w][mi[w,wtest[2]]]
-      } else id2 <- NULL
-      if (length(c(id1,id2)) < length(id)) {
-        if (length(wtest) == 3) {
-          w <- id[which(!id %in% c(id1,id2))]
-          w <- which(mi$modelID %in% w)
-          if (any(mi[w,wtest[3]])) {
-            id3 <- mi$modelID[w][mi[w,wtest[3]]]
-          } else id3 <- NULL
-        } else id3 <- NULL
-      } else id3 <- NULL
-    } else id2 <- id3 <- NULL
-    
-    id <- id[which(id %in% c(id1,id2,id3))]
-    mi <- mi[mi$modelID %in% id,]
-    id <- mi$modelID
-    w1 <- getEvaluation(x,w = id1,wtest = wtest[1],stat = stat,opt = opt)[,2]
-    if (!is.null(id2)) w2 <- getEvaluation(x,w = id2,wtest = wtest[2],stat = stat,opt = opt)[,2]
-    else w2 <- NULL
-    if (!is.null(id3)) w3 <- getEvaluation(x,w = id3,wtest = wtest[2],stat = stat,opt = opt)[,2]
-    else w3 <- NULL
-    idw <- c(id1,id2,id3)
-    w <- c(w1,w2,w3)
-    weight <- w[sapply(id,function(x) which(idw == x))]
+  weight <- rep(NA_real_,length(id))
+  pending <- rep(TRUE,length(id))
+  for (group in wtest) {
+    ix <- which(pending & mi[[group]])
+    if (length(ix)) {
+      d <- getEvaluation(x,id=id[ix],wtest=group,stat=stat,opt=opt)
+      if (!stat %in% names(d)) stop(paste(stat,'is unavailable for these models.'))
+      weight[ix] <- d[[stat]][match(id[ix],d$modelID)]
+      pending[ix] <- FALSE
+    }
   }
-  
-  list(weight=weight,mi=mi)
-  
+  if (any(!is.finite(weight))) stop(paste('No finite',stat,'for model ID',paste(id[!is.finite(weight)],collapse=', ')))
+  weight
 }
 #-------
 
@@ -120,6 +107,7 @@
 .evalExpr <- function(x,m,opt=2,wtest=NULL) {
   if (is.character(x)) a <- str2lang(x)
   else if (is.expression(x)) a <- as.call(x)[[1]]
+  else a <- x
   
   stopifnot("expr in setting should be a chatater, or expression, or call (created by quote)"=is.call(a))
   
@@ -137,7 +125,7 @@
   .stw <- .pmatch(.st,.metrics)
   .w <- which(.stw %in% .metrics)
   if (length(.w) > 0) {
-    ev <- getEvaluation(m,stat = .st[.w],wtest=wtest,opt = opt)
+    ev <- getEvaluation(m,stat = .st[.w],wtest=if (length(wtest)==1) wtest else NULL,opt = opt)
     for (i in .w) {
       colnames(ev)[which(colnames(ev) == .stw[i])] <- .st[i]
     }
@@ -146,75 +134,116 @@
   
 }
 #----
+# Keep positional and named weights paired with their model IDs after selection.
+.alignEnsembleWeights <- function(weight,weight.ids,id) {
+  if (!is.numeric(weight)) stop('weight should be numeric!')
+  if (length(weight) != length(weight.ids)) stop('Provide one weight per selected model ID.')
+  if (!is.null(names(weight))) {
+    if (anyDuplicated(names(weight)) || !setequal(names(weight),as.character(weight.ids)))
+      stop('Names of weight must match the selected model IDs.')
+    weight <- weight[as.character(weight.ids)]
+  }
+  if (any(!is.finite(weight))) stop('Provide finite weights for all selected models.')
+  weight[match(id,weight.ids)]
+}
+#---------
+# Apply the shift once to the models available for this species. Shifting
+# before power keeps fractional powers defined for signed scores such as TSS.
+.ensembleWeights <- function(w,power=1) {
+  if (!is.numeric(w) || !length(w) || any(!is.finite(w))) stop('Provide finite weights for all selected models.')
+  if (!is.numeric(power) || length(power)!=1L || !is.finite(power)) stop('power must be one finite number.')
+  low <- as.double(min(w))
+  if (low<=0) {
+    # Subtract first so that even a large negative minimum becomes 0.1.
+    shifted <- (w-low)+0.1
+    # The range of two finite scores can overflow. Halving all shifted
+    # weights has no effect on their normalised proportions.
+    if (any(!is.finite(shifted))) shifted <- (w/2-low/2)+0.05
+    w <- shifted
+  }
+  # Scale before exponentiation, with the largest contribution equal to 1.
+  if (power<0) w <- (min(w)/w)^(-power)
+  else w <- (w/max(w))^power
+  w/sum(w)
+}
+#---------
 # weighted mean for data.frame (length of w should be equal to ncol(df) and sum(w) == 1)
 .wm <- function(df,w) {
-  colSums(t(df) * w,na.rm = TRUE)
+  z <- t(df)
+  if (length(w) != nrow(z)) stop('There must be one weight per model.')
+  if (!anyNA(z)) return(colSums(z*w))
+  # Redistribute weight over available predictions only.
+  denom <- colSums((!is.na(z))*w)
+  denom[denom==0] <- NA_real_
+  colSums(z*w,na.rm=TRUE) / denom
 }
 #----
 
-# w: weight (for weighted) and threshold (for pa, entropy); index (for mean/median-unweighted) and a list(index,weight) for mean/median-weighted
+# terra requires positive weights. A very large power can still round
+# small contributions to zero after normalisation.
+.weightedRaster <- function(x,w,filename,overwrite,...) {
+  use <- which(w > 0)
+  if (length(use)==1L) {
+    z <- x[[use]]
+    if (nzchar(filename)) z <- writeRaster(z,filename,overwrite=overwrite,...)
+    return(z)
+  }
+  weighted.mean(x[[use]],w[use],na.rm=TRUE,filename=filename,overwrite=overwrite,...)
+}
+#---------
+# One row per observation or raster cell. terra::app supplies matrix blocks.
+.ensembleSpread <- function(x,method,alpha=0.05,bounds=FALSE) {
+  ok <- is.finite(x)
+  n <- rowSums(ok)
+  x[!ok] <- NA_real_
+  n[n < 2] <- NA_real_
+  m <- rowMeans(x,na.rm=TRUE)
+  s <- sqrt(rowSums((x-m)^2,na.rm=TRUE) / (n-1))
+  if (method == 'stdev') return(s)
+  if (method == 'cv') {
+    m[m == 0] <- NA_real_
+    return(s / m)
+  }
+  # The number of available models may vary within a block.
+  u <- unique(n)
+  tcrit <- qt(alpha/2,df=u-1,lower.tail=FALSE)
+  half <- tcrit[match(n,u)] * s / sqrt(n)
+  if (bounds) data.frame(ci_lower=m-half,ci_upper=m+half)
+  else 2 * half
+}
+#---------
+# One column or layer per modelling method. Keep the grouping order
+# identical for the summary, the second-stage weights and both interfaces.
+.ensembleGroups <- function(x,index,fun) {
+  if (inherits(x,'SpatRaster')) return(tapp(x,index=index,fun=fun,na.rm=TRUE))
+  groups <- split(seq_along(index),index)
+  z <- matrix(NA_real_,nrow=nrow(x),ncol=length(groups))
+  for (i in seq_along(groups)) {
+    v <- x[,groups[[i]],drop=FALSE]
+    if (fun=='mean') z[,i] <- rowMeans(v,na.rm=TRUE)
+    else z[,i] <- apply(v,1,median,na.rm=TRUE)
+  }
+  z
+}
+#---------
 .getEnsembleR <- function(x,w=NULL,alpha=0.05,method,filename='',overwrite=FALSE,...) {
   
   n <- list(...)
-  
   if (method == 'weighted') {
-    weighted.mean(x,w,na.rm=TRUE,filename=filename,overwrite=overwrite,...)
+    .weightedRaster(x,w,filename,overwrite,...)
   } else if (method == 'unweighted') {
     if (length(n) > 0 && 'wopt' %in% names(n)) mean(x,na.rm=TRUE,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
     else mean(x,na.rm=TRUE,filename=filename,overwrite=overwrite)
   } else if (method == 'median') {
     if (length(n) > 0 && 'wopt' %in% names(n)) median(x,na.rm=TRUE,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
     else median(x,na.rm=TRUE,filename=filename,overwrite=overwrite)
-  } else if (method == 'pa') {
-    x <- ifel(x >= w, 1, 0)
-    if (length(n) > 0 && 'wopt' %in% names(n)) mean(x,na.rm=TRUE,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
-    else mean(x,na.rm=TRUE,filename=filename,overwrite=overwrite)
-  } else if (method == 'entropy') {
-    x <- ifel(x >= w, 1, 0)
-    if (length(n) > 0 && 'wopt' %in% names(n)) app(x,fun=.ent,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
-    else app(x,fun=.ent,filename=filename,overwrite=overwrite)
-  } else if (method == 'mean-weighted') {
-    x <- tapp(x, index=as.numeric(w[[1]]),fun='mean',na.rm=TRUE)
-    weighted.mean(x,as.numeric(w[[2]]),na.rm=TRUE,filename=filename,overwrite=overwrite,...)
-  } else if (method == 'mean-unweighted') {
-    x <- tapp(x, index=as.numeric(w),fun='mean',na.rm=TRUE)
-    if (length(n) > 0 && 'wopt' %in% names(n)) mean(x,na.rm=TRUE,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
-    else mean(x,na.rm=TRUE,filename=filename,overwrite=overwrite)
-  } else if (method == 'median-weighted') {
-    x <- tapp(x, index=as.numeric(w[[1]]),fun='median',na.rm=TRUE)
-    weighted.mean(x,as.numeric(w[[2]]),na.rm=TRUE,filename=filename,overwrite=overwrite,...)
-  } else if (method == 'median-unweighted') {
-    x <- tapp(x, index=as.numeric(w),fun='median',na.rm=TRUE)
-    if (length(n) > 0 && 'wopt' %in% names(n)) mean(x,na.rm=TRUE,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
-    else mean(x,na.rm=TRUE,filename=filename,overwrite=overwrite)
-  } else if (method == 'cv') {
-    .m <- mean(x,na.rm=TRUE)
-    .s <- stdev(x, na.rm = TRUE)
-    .cv <- .s / .m
-    if (filename != '') {
-      if (length(n) > 0 && 'wopt' %in% names(n)) {
-        writeRaster(.cv,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
-      } else writeRaster(.cv,filename=filename,overwrite=overwrite)
-    } else .cv
-  } else if (method == 'ci') {
-    .n <- nlyr(x)
-    #.m <- mean(x,na.rm=TRUE)
-    .se <- stdev(x, na.rm = TRUE) / sqrt(.n)
-    .tsc = qt(p=alpha/2, df=.n-1,lower.tail=F)
-    #.lo <- .m - (.tsc * .se)
-    #.up <- .m + (.tsc * .se) 
-    #names(.lo) <- 'ci_lower'
-    #names(.up) <- 'ci_upper'
-    .ci <- (.tsc * .se) * 2 # .upper - .lower (confidence interval length)
-    names(.ci) <- 'CI'
-    if (filename != '') {
-      if (length(n) > 0 && 'wopt' %in% names(n)) {
-        writeRaster(.ci,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
-      } else writeRaster(.ci,filename=filename,overwrite=overwrite)
-    } else .ci
-  } else if (method == 'stdev') {
-    if (length(n) > 0 && 'wopt' %in% names(n)) stdev(x,na.rm=TRUE,filename=filename,overwrite=overwrite,wopt=n[['wopt']])
-    else stdev(x,na.rm=TRUE,filename=filename,overwrite=overwrite)
+  } else if (method %in% c('pa','entropy')) {
+    if ('wopt' %in% names(n)) n <- c(n[['wopt']],n[names(n)!='wopt'])
+    app(x,fun=.ensembleVotes,w=w,method=method,filename=filename,overwrite=overwrite,wopt=n)
+  } else if (method %in% c('stdev','cv','ci')) {
+    if ('wopt' %in% names(n)) n <- c(n[['wopt']],n[names(n)!='wopt'])
+    app(x,fun=.ensembleSpread,method=method,alpha=alpha,
+        filename=filename,overwrite=overwrite,wopt=n)
   } else if (method == 'mad') {
     if (length(n) > 0 && 'wopt' %in% names(n)) app(x,fun='mad',filename=filename,overwrite=overwrite,wopt=n[['wopt']])
     else app(x,fun='mad',filename=filename,overwrite=overwrite)
@@ -222,7 +251,7 @@
   
 }
 #-------
-# w: weight (for weighted) and threshold (for pa, entropy); index (for mean/median-unweighted) and a list(index,weight) for mean/median-weighted
+# w: weight (for weighted) or threshold (for pa, entropy)
 .getEnsembleDF <- function(x,w=NULL,alpha=0.05,method) {
   
   if (method == 'weighted') {
@@ -231,82 +260,25 @@
     rowMeans(x,na.rm=TRUE)
   } else if (method == 'median') {
     apply(x,1,'median',na.rm=TRUE)
-  } else if (method == 'pa') {
-    colMeans(ifelse(t(x) >= w,1,0),na.rm=TRUE)
-  } else if (method == 'entropy') {
-    x <- ifelse(t(x) >= w, 1, 0)
-    apply(x,2,.ent)
-  } else if (method == 'mean-weighted') {
-    x <- t(apply(x,1,function(x,v) {
-      tapply(x, INDEX=v,FUN='mean',na.rm=TRUE)
-    },v=as.numeric(w[[1]])))
-   
-    .wm(x,as.numeric(w[[2]]))
-  } else if (method == 'mean-unweighted') {
-    x <- t(apply(x,1,function(x,v) {
-      tapply(x, INDEX=v,FUN='mean',na.rm=TRUE)
-    },v=as.numeric(w)))
-    rowMeans(x,na.rm = TRUE)
-    
-  } else if (method == 'median-weighted') {
-    x <- t(apply(x,1,function(x,v) {
-      tapply(x, INDEX=v,FUN='median',na.rm=TRUE)
-    },v=as.numeric(w[[1]])))
-    
-    .wm(x,as.numeric(w[[2]]))
-  } else if (method == 'median-unweighted') {
-    x <- t(apply(x,1,function(x,v) {
-      tapply(x, INDEX=v,FUN='median',na.rm=TRUE)
-    },v=as.numeric(w)))
-    
-    rowMeans(x,na.rm = TRUE)
-  } else if (method == 'cv') {
-    .m <- rowMeans(x,na.rm = TRUE)
-    .s <- apply(x,1,'median',na.rm=TRUE)
-    
-    .s / .m
-  } else if (method == 'ci') {
-    .n <- apply(x,1,function(x)  length(x[!is.na(x)]))
-    if (any(.n == 0)) .n[.n == 0] <- NA
-    .m <- rowMeans(x,na.rm = TRUE)
-    .s <- apply(x,1,'sd',na.rm=TRUE)
-    .se <- .s / sqrt(.n)
-    .un <- unique(.n)
-    .un <- .un[!is.na(.un)]
-    .tsc <- .n
-    for (u in .un) {
-      w <- which(.n == u)
-      .tsc[w] <- rep(qt(p=alpha / 2, df=u-1,lower.tail=FALSE),length(w))
-    }
-    
-    .lo <- .m - (.tsc * .se)
-    .up <- .m + (.tsc * .se) 
-    .ci <- data.frame(.lo,.up)
-    colnames(.ci) <- c('ci_lower','ci_upper')
-    .ci
-  } else if (method == 'stdev') {
-    apply(x,1,'sd',na.rm=TRUE)
-  }  else if (method == 'mad') {
+  } else if (method %in% c('pa','entropy')) {
+    .ensembleVotes(x,w,method)
+  } else if (method %in% c('stdev','cv','ci')) {
+    .ensembleSpread(as.matrix(x),method,alpha,bounds=TRUE)
+  } else if (method == 'mad') {
     apply(x,1,'mad',na.rm=TRUE)
   }
   
 }
 #-------
 .ensSetting <- function(x, newdata,setting) {
-  .distribution <- x@setting@distribution[1]
-  
-  if (missing(setting)) {
-    if (.distribution == 'binomial') setting <- list(method='weighted',stat='AUC',power=1,expr=NULL,wtest=NULL)
-    else setting <- list(method='weighted',stat='RMSE',power=1,expr=NULL,wtest=NULL)
-  }
-  
+  if (missing(setting) || is.null(setting)) setting <- list(method='weighted')
   if (!is.list(setting)) stop('setting should be defined as a list object!')
   
   n <- names(setting)
   if (is.null(n) || '' %in% n) stop('one (or more) argument in "setting" has no name!')
   
   n <- .pmatch(n,c('method','stat','opt','id','wtest','weight','power','expr','alpha'))
-  if (any(is.na(n))) stop('At least one argument in setting is unkown!')
+  if (any(is.na(n))) stop('At least one argument in setting is unknown!')
   names(setting) <- n
   #------------
   
@@ -330,17 +302,19 @@
     }
   } else id <- mi$modelID
   
+  weight.ids <- if (is.numeric(setting$id)) setting$id else id
+  if (anyDuplicated(weight.ids)) stop('Duplicate model IDs in the ensemble setting.')
   #---------- opt
   if ('opt' %in% n) {
     opt <- setting[['opt']][1]
     if (!is.null(opt)) {
       if (is.numeric(opt)) {
-        if (!opt %in% 1:10) {
+        if (!opt %in% 1:15) {
           opt <- 2
-          warning('opt (the criteria for optimum threshold) should be a number between 1:10; opt=2 is considered (i.e., max(se+sp))')
+          warning('opt (the criteria for optimum threshold) should be a number between 1:15; opt=2 is considered (i.e., max(se+sp))')
         }
       } else {
-        th.criteria <- c("sp=se","max(se+sp)","min(cost)","minROCdist","max(kappa)","max(ppv+npv)","ppv=npv","max(NMI)","max(ccr)","prevalence")
+        th.criteria <- c("sp=se","max(se+sp)","min(cost)","minROCdist","max(kappa)","max(ppv+npv)","ppv=npv","max(NMI)","max(ccr)","prevalence","max(MCC)","P10","P5","P1","P0")
         opt <- .pmatch(opt,th.criteria)
         opt <- opt[!is.na(opt)]
         if (length(opt) == 0) {
@@ -399,7 +373,7 @@
     #---
     if (length(.mi) == 0) stop('Not enough models (at least 2) are available for none of species!')
     else {
-      if (length(.mi) == 1) rm(.mi)
+      if (length(.mi) == 1) .mi <- NULL
       id <- mi$modelID
     }
   } else {
@@ -419,38 +393,30 @@
   #---- alpha:
   
   if ('ci' %in% method && 'alpha' %in% n) {
-    .alpha <- setting[['alpha']][1]
-    if (is.numeric(.alpha)) {
-      if (.alpha < 1 && .alpha > 0.8) .alpha <- 1 - .alpha
-      else if (.alpha > 1 && .alpha < 15) .alpha <- .alpha / 100
-      else if (.alpha > 85 && .alpha < 100) .alpha <- 1 - (.alpha / 100)
-      else if (.alpha >= 100 || .alpha > 0.15) {
-        .alpha <- 0.05
-        warning('alpha does not seem reasonable; default = 0.05 is considered!')
-      }
-    } else .alpha <- 0.05
+    .alpha <- setting[['alpha']]
+    if (!is.numeric(.alpha) || length(.alpha)!=1L || !is.finite(.alpha) ||
+        .alpha<=0 || .alpha==1 || .alpha>=100)
+      stop('Provide one alpha between 0 and 1 or a percentage between 1 and 100.')
+    # Preserve the accepted confidence-level forms such as 0.95 and 95.
+    if (.alpha > 1) .alpha <- .alpha / 100
+    if (.alpha > 0.8) .alpha <- 1 - .alpha
   } else .alpha <- 0.05
   #--------- stat:
-  if ('stat' %in% n) {
-    if (.distribution == 'binomial') s <- c('AUC','COR','Deviance','sensitivity','specificity','TSS','Kappa','NMI','phi','ppv','npv','ccr')
-    else s <- c('RMSE','MAE','COR','Deviance')
-    stat <- tolower(setting[[which(n == 'stat')]])
-    if (length(stat) > 1) {
-      warning('only one statistic should be used. The first statistic in stat is used')
-      stat <- stat[1]
-    }
-    stat <- .pmatch(stat,s)
+  binary <- x@setting@distribution[.species] %in% c('binomial','bernoulli','bernouli')
+  stat <- NULL
+  if ('stat' %in% n && length(setting$stat)) {
+    if (length(setting$stat)>1) warning('Only the first statistic is used.')
+    choices <- c('AUC','COR','Deviance','sensitivity','specificity','TSS','Kappa','NMI','phi','ppv','npv','ccr','RMSE','MAE')
+    stat <- .pmatch(setting$stat[1],choices)
     if (is.na(stat)) stop('stat is unknown!')
-  } else {
-    if (.distribution == 'binomial') stat <- 'auc'
-    else stat <- 'rmse'
-  }
-  
+    if (any(!binary) && !stat %in% c('RMSE','MAE','COR','Deviance')) stop(paste(stat,'weights require a binomial response.'))
+    if (any(binary) && stat %in% c('RMSE','MAE')) stop(paste(stat,'weights require a numeric response.'))
+  } else if (all(binary)) stat <- 'AUC'
+  else if (!any(binary)) stat <- 'RMSE'
+
   #---------- weight
   if ('weight' %in% n) {
-    weight <- setting[['weight']]
-    if (!is.numeric(weight)) stop('weight should be numeric!')
-    if (length(weight) != length(id)) stop('the weight has a different length than the number of models in the input object (or the length of provided ids)!')
+    weight <- .alignEnsembleWeights(setting[['weight']],weight.ids,id)
   } else weight <- NULL
   #--------------
   if ('power' %in% n) {
@@ -474,537 +440,159 @@ if (!isGeneric("ensemble")) {
 
 
 
-setMethod('ensemble', signature(x='sdmModels',newdata='Raster'), 
-          function(x, newdata, filename,setting,overwrite=FALSE,pFilename="",...) {
-            if (missing(setting)) setting <- list(method='weighted',stat='AUC',wtest=NULL,power=1)
-            
-            if (missing(filename)) filename <- ''
-            if (missing(pFilename)) pFilename <- ''
-            
-            if (missing(overwrite)) overwrite <- FALSE
-            
-            if (filename != '' && !overwrite) {
-              if (file.exists(filename)) stop('The specified filename does exist. You may use overwrite = TRUE or use a different filename...!')
-            }
-            
-            
-            if (!is.list(setting)) stop('setting should be defined as a list object!')
-            
-            newdata <- rast(newdata)
-            ens <- ensemble(x,newdata,filename=filename,setting=setting,overwrite = overwrite,pFilename = pFilename,...)
-            
-            as(ens,'Raster')
+# Use the model IDs in the prediction names to align tables and raster layers.
+# Model selection, weighting and classification must agree for both interfaces.
+.ensemble <- function(x,newdata,filename='',setting=NULL,overwrite=FALSE,pFilename='',...,
+                      parallelSetting=NULL,parallelSettings=NULL,ncore=NULL,nc=NULL,
+                      batchSize=NULL,memoryLimit=NULL,report=FALSE) {
+  if (missing(filename)) filename <- ''
+  if (missing(setting)) setting <- NULL
+  if (filename != '' && !overwrite && file.exists(filename)) stop('The specified filename already exists.')
+  parallelSetting <- .predictionParallel(parallelSetting,parallelSettings,ncore,nc)
+  # Older examples place the worker count inside the ensemble settings.
+  workers <- names(setting) %in% c('nc','ncore','parallelSetting','parallelSettings')
+  if (is.list(setting) && any(workers)) {
+    if (sum(workers)>1L || !is.null(parallelSetting)) stop('Specify only one parallel setting or worker count.')
+    parallelSetting <- setting[[which(workers)]]
+    if (names(setting)[workers] %in% c('nc','ncore')) parallelSetting <- list(ncore=parallelSetting)
+    setting <- setting[!workers]
+    if (!length(setting)) setting <- NULL
+  }
+  s <- .ensSetting(x,newdata,setting)
+  spatial <- inherits(newdata,'SpatRaster')
+  if (all(x@setting@featureFrame@predictors %in% names(newdata))) {
+    p <- predict(x,newdata,id=s$id,filename=pFilename,overwrite=overwrite,
+                 parallelSetting=parallelSetting,batchSize=batchSize,memoryLimit=memoryLimit,report=report)
+  } else p <- newdata
+  cols <- which(grepl('id_([[:digit:]]+)__sp',names(p)))
+  if (!length(cols)) stop('newdata must contain the predictors or named model predictions.')
+  available <- .getID_From_ModelNames(names(p)[cols])
+  if (anyDuplicated(available)) stop('Duplicate model IDs in the supplied predictions.')
+  j <- cols[match(s$id,available)]
+  if (anyNA(j)) warning('Selected models without a prediction are excluded from the ensemble.')
+  out <- list()
+  one <- length(s$.species)==1 && length(s$method)==1
+  checkScale <- any(!s$method %in% c('pa','entropy'))
+  for (sp in s$.species) {
+    keep <- which(s$mi$species == sp & !is.na(j))
+    if (length(keep) < 2) {
+      warning(paste('Too few predictions for',sp))
+      next
+    }
+    mi <- s$mi[keep,,drop=FALSE]
+    ids <- mi$modelID
+    if (checkScale && 'mahal.dismo' %in% mi$method && length(unique(mi$method))>1L) {
+      for (id in ids[mi$method=='mahal.dismo']) {
+        fit <- try(getModelObject(x,id=id),silent=TRUE)
+        if (!identical(attr(fit,'sdmScore',exact=TRUE),'chisq')) {
+          warning('Native mahal.dismo scores can be negative and use a different scale from probabilities. ',
+                  'Check the scales before combining methods or refit with score="chisq".',call.=FALSE)
+          checkScale <- FALSE
+          break
+        }
+      }
+    }
+    if (spatial) a <- p[[j[keep]]]
+    else if (length(keep)==ncol(p) && identical(j[keep],seq_len(ncol(p)))) a <- p
+    else a <- p[,j[keep],drop=FALSE]
+    binary <- x@setting@distribution[[sp]] %in% c('binomial','bernoulli','bernouli')
+    if (!binary && any(s$method %in% c('pa','entropy'))) stop('Classification requires a binomial response.')
+
+    weight <- threshold <- NULL
+    if (any(s$method %in% c('weighted','mean-weighted','median-weighted'))) {
+      if (is.null(s$weight)) {
+        stat <- s$stat
+        if (is.null(stat)) stat <- if (binary) 'AUC' else 'RMSE'
+        weight <- .getWeights(x,mi,s$wtest,ids,stat,s$opt)
+        if (stat %in% c('Deviance','RMSE','MAE')) {
+          w <- max(weight)
+          if (w == 0) weight <- rep(1,length(weight))
+          else weight <- (w + 0.01*w) - weight
+        }
+      } else weight <- s$weight[keep]
+      weight <- .ensembleWeights(weight,s$.power)
+    }
+    if (any(s$method %in% c('pa','entropy'))) threshold <- .getWeights(x,mi,s$wtest,ids,'threshold',s$opt)
+
+    # Save the first-stage result only while another requested statistic
+    # needs it. Never share summaries between species or ensemble calls.
+    grouped <- c('mean-weighted','mean-unweighted','median-weighted','median-unweighted')
+    summaries <- list()
+    if (any(s$method %in% grouped)) {
+      index <- match(mi$method,unique(mi$method))
+      if (any(s$method %in% c('mean-weighted','median-weighted'))) {
+        v <- tapply(weight,index,mean)
+        groupWeight <- as.numeric(v/sum(v))
+      }
+    }
+    methods <- unique(s$method)
+    for (i in seq_along(methods)) {
+      method <- methods[i]
+      last <- method
+      data <- a
+      w <- NULL
+      if (method == 'weighted') w <- weight
+      else if (method %in% c('pa','entropy')) w <- threshold
+      else if (method %in% grouped) {
+        fun <- if (method %in% c('mean-weighted','mean-unweighted')) 'mean' else 'median'
+        last <- 'unweighted'
+        if (method %in% c('mean-weighted','median-weighted')) {
+          w <- groupWeight
+          last <- 'weighted'
+        }
+        if (spatial && last=='weighted' && length(w)==1L) {
+          last <- if (fun=='mean') 'unweighted' else 'median'
+        } else if (!is.null(summaries[[fun]])) {
+          data <- summaries[[fun]]
+          summaries[[fun]] <- NULL
+        } else {
+          data <- .ensembleGroups(a,index,fun)
+          if (any(startsWith(methods[-seq_len(i)],paste0(fun,'-')))) summaries[[fun]] <- data
+        }
+      }
+
+      if (one) nm <- paste0('ensemble_',method)
+      else nm <- paste0('ensemble_',sp,'_',method)
+      if (spatial) {
+        if (one && nzchar(filename)) z <- .getEnsembleR(data,w,s$.alpha,last,filename,overwrite,...)
+        else z <- .getEnsembleR(data,w,s$.alpha,last)
+        names(z) <- nm
+        out[[nm]] <- z
+      } else {
+        z <- .getEnsembleDF(data,w,s$.alpha,last)
+        if (method == 'ci') {
+          for (n in names(z)) out[[paste0('ensemble_',sp,'_',n)]] <- z[[n]]
+        } else out[[nm]] <- z
+      }
+    }
+  }
+  if (!length(out)) stop('At least two model predictions for one species are required.')
+  if (spatial) {
+    if (one) return(out[[1]])
+    z <- do.call(c,unname(out))
+    if (nzchar(filename)) z <- writeRaster(z,filename,overwrite=overwrite,...)
+  } else {
+    z <- as.data.frame(out,check.names=FALSE)
+    if (nzchar(filename)) write.csv(z,filename,row.names=FALSE)
+  }
+  z
+}
+
+setMethod('ensemble', signature(x='sdmModels',newdata='Raster'),
+          function(x,newdata,filename,setting,overwrite=FALSE,pFilename="",...) {
+            z <- .ensemble(x,rast(newdata),filename,setting,overwrite,pFilename,...)
+            as(z,'Raster')
           }
 )
 
-#-------
-setMethod('ensemble', signature(x='sdmModels',newdata='data.frame'), 
-          function(x, newdata, filename,setting,overwrite=FALSE,pFilename="",...) {
-            if (missing(setting)) setting <- list(method='weighted',stat='AUC',wtest=NULL,power=1)
-            if (missing(filename)) filename=''
-            if (missing(pFilename)) pFilename=''
-            
-            if (missing(overwrite)) overwrite <- FALSE
-            
-            if (filename != '' && !overwrite) {
-              if (file.exists(filename)) stop('The specified filename does exist. You may use overwrite = TRUE or use a different filename...!')
-            } 
-            wtest <- id <- stat <- opt <- .power <- .mi <- .species <- NULL
-            w <- .ensSetting(x,newdata,setting)
-            for (n in names(w)) assign(n,w[[n]])
-            
-            .n <- colnames(newdata)
-            p <- NULL
-            if (!all(x@setting@featureFrame@predictors %in% .n)) {
-              if (length(.n) == length(id)) {
-                if (!all(grepl('id_([[:digit:]]+)__sp',.n))) {
-                  stop('the newdata does not contain some or all the predictor variables required by the models...')
-                  
-                } else {
-                  if (!all(.getID_From_ModelNames(.n) %in% id)) {
-                    warning('It seems that the predictions (in newdata) for some modelIDs (id) are not available..!')
-                  }
-                }
-                
-                p <- newdata
-              } else {
-                if (all(grepl('id_([[:digit:]]+)__sp',.n))) {
-                  .id <- .getID_From_ModelNames(.n)
-                  if (!all(id %in% .id)) {
-                    w <- which(id %in% .id)
-                    if (length(w) > 1) {
-                      warning(paste0('predictions of ',length(id) - length(w),' models are not available in newdata and so they don\'t contribute in the ensemble procedure!'))
-                      id <- id[w]
-                    } else stop('The predictions in newdata do not correspond to the selected modelIDs (id)!')
-                  }
-                  p <- newdata
-                  
-                  if (!all(.id %in% id)) {
-                    .id <- .id[.id %in% id]
-                    if (!all(.id == id)) {
-                      if (all(sort(.id) == id)) .id <- sort(.id)
-                      else warning('It seems that the id of predicted rasters (newdata) do not match with the modelIDs required for ensemble!')
-                    }
-                    if (length(.id) < 2) stop('At least 2 predictions are required for ensemble that are not available in newdata (the predictions)')
-                    p <- p[,.id]
-                  }
-                  
-                } else if (any(grepl('id_([[:digit:]]+)__sp',.n))) {
-                  w <- which(grepl('id_([[:digit:]]+)__sp',.n))
-                  
-                  if (length(w) > 2) {
-                    p <- newdata[,w]
-                    .n <- .n[w]
-                    
-                    .id <- .getID_From_ModelNames(.n)
-                    if (!all(id %in% .id)) {
-                      w <- which(id %in% .id)
-                      if (length(w) > 1) {
-                        warning(paste0('predictions of ',length(id) - length(w),' models are not available in newdata and so they don\'t contribute in the ensemble procedure!'))
-                        id <- id[w]
-                      } else stop('The predictions in newdata do not correspond to the selected modelIDs (id)!')
-                    }
-                    
-                    
-                    if (!all(.id %in% id)) {
-                      .id <- .id[.id %in% id]
-                      if (!all(.id == id)) {
-                        if (all(sort(.id) == id)) .id <- sort(.id)
-                        else warning('It seems that the id of predicted rasters (newdata) do not match with the modelIDs required for ensemble!')
-                      }
-                      if (length(.id) < 2) stop('At least 2 predictions are required for ensemble that are not available in newdata (the predictions)')
-                      p <- p[,.id]
-                    }
-                  } else stop('At least 2 predictions are required for ensemble that are not available in newdata (the predictions)')
-                  
-                } else if (all(grepl('sp_(.*)__m_',.n))) {
-                  # here I should write the codes for the methods of mean-weighted or mean-unweighted
-                  stop('the newdata does not contain the predictor variables required by the model...')
-                } else stop('the newdata does not contain some or all the predictor variables required by the model...')
-                
-              }
-            }
-            #-----------------------------------
-            
-            if (is.null(p)) {
-              
-              p <- predict(x, newdata,id=id,filename=pFilename,overwrite=overwrite)
-              #----
-              if (ncol(p) == 1) stop('prediction for only one model is generated (by the predict function) but ensemble requires at least two...!')
-              if (ncol(p) < length(id)) {
-                warning(paste0('predictions for ',length(id)-ncol(p),' models are not generated correctly, so they are excluded from the ensemble procedure'))
-                id <- .getID_From_ModelNames(colnames(p))
-              }
-            }
-            
-            ######################
-            
-            if ('ci' %in% method) {
-              w <- which(method == 'ci')
-              .method <- method[-w]
-              .method <- c(.method,c('ci_lower','ci_upper'))
-              .ens <- data.frame(matrix(NA,nrow=nrow(p),ncol=length(.species) * length(.method)))
-              w <-c()
-              for (.sp in .species) {
-                for (j in .method) {
-                  w <- c(w,paste0('ensemble_',.sp,'_',j))
-                }
-              }
-            } else {
-              .ens <- data.frame(matrix(NA,nrow=nrow(p),ncol=length(.species) * length(method)))
-              if (ncol(.ens) > 1) {
-                w <-c()
-                for (.sp in .species) {
-                  for (j in method) {
-                    w <- c(w,paste0('ensemble_',.sp,'_',j))
-                  }
-                }
-              } else {
-                w <- paste0('ensemble_',method)
-              }
-            }
-            
-            colnames(.ens) <- w
-            
-            
-            ####################
-            if (is.null(weight)) {
-              weight <- .getWeights(x = x, mi = mi, wtest = wtest, id = id, stat = stat, opt = opt)
-              mi <- weight$mi
-              id <- mi$modelID
-              weight <- weight$weight
-              if (stat %in% c('Deviance','RMSE','MAE')) {
-                w <- max(weight,na.rm=TRUE)
-                if (w == 0) weight <- rep(1,length(weight))
-                else weight <- (w + 0.01*w) - weight
-              }
-            }
-            #-----
-            
-            .id <- .getID_From_ModelNames(colnames(p))
-            
-            weight <- weight ^ .power
-            weight <- weight / sum(weight)
-            
-            
-            if (any(method %in% c('mean-weighted','mean-unweighted','median-weighted','median-unweighted'))) {
-              method2 <- method[method %in% c('mean-weighted','mean-unweighted','median-weighted','median-unweighted')]
-              method <- method[!method %in% c('mean-weighted','mean-unweighted','median-weighted','median-unweighted')]
-              if (length(method) == 0) method <- NULL
-            } else method2 <- NULL
-            #------------
-            if (!is.null(method) && 'ci' %in% method) {
-              method <- method[method != 'ci']
-              if (length(method) == 0) method <- NULL
-              .ci <- TRUE
-            } else .ci <- FALSE
-            #------------
-            if (!is.null(method)) {
-              if (ncol(.ens) > 1) {
-                for (.m in method) {
-                  if (.m %in% c('pa','entropy')) {
-                    .we <- .getWeights(x = x, mi = mi, wtest = wtest, id = id, stat = 'threshold', opt = opt)
-                    .we <- .we$weight
-                  } else if (.m == 'weighted') {
-                    .we <- weight
-                  } else .we <- NULL
-                  
-                  
-                  if (length(.species) > 1) {
-                    for (.sp in .species) {
-                      w <- which(id %in% .mi[[.sp]]$modelID)
-                      if (length(w) > 1) {
-                        .idw <- which(.id %in% id[w])
-                        .ens[paste0('ensemble_',.sp,'_',.m)] <- .getEnsembleDF(p[,.idw],w=.we[w],method = .m)
-                      } else {
-                        .ens <- .ens[,-which(colnames(.ens) == paste0('ensemble_',.sp,'_',.m)),drop=FALSE]
-                      }
-                    }
-                  } else {
-                    if (length(.id) > length(id)) {
-                      .idw <- which(.id %in% id)
-                      .ens[paste0('ensemble_',.species,'_',.m)] <- .getEnsembleDF(p[,.idw],w=.we,method = .m)
-                    } else {
-                      .ens[paste0('ensemble_',.species,'_',.m)] <- .getEnsembleDF(p,w=.we,method = .m)
-                    }
-                  }
-                }
-              } else {
-                if (length(.id) > length(id)) {
-                  .idw <- which(.id %in% id)
-                  .ens[[1]] <- .getEnsembleDF(p[[.idw]],w=weight,method = method)
-                } else {
-                  .ens[[1]] <- .getEnsembleDF(p,w=weight,method = method)
-                }
-                
-              }
-            }
-            #-----------
-            #-----------
-            if (!is.null(method2)) {
-              if (ncol(.ens) > 1) {
-                for (.m in method2) {
-                  if (length(.species) > 1) {
-                    for (.sp in .species) {
-                      w <- which(id %in% .mi[[.sp]]$modelID)
-                      if (length(w) > 1) {
-                        .idw <- which(.id %in% id[w])
-                        .ind <- as.numeric(as.factor(mi$method[w]))
-                        if (.m %in% c('mean-weighted','median-weighted')) {
-                          .we <- tapply(weight[w],.ind,'mean')
-                          .we <- .we ^ .power
-                          .we <- .we / sum(.we)
-                          .ind <- list(.ind,.we)
-                        }
-                        .ens[[paste0('ensemble_',.sp,'_',.m)]] <- .getEnsembleDF(p[,.idw],w=.ind,method = .m)
-                      } else {
-                        .ens <- .ens[,-which(names(.ens) == paste0('ensemble_',.sp,'_',.m)),drop=FALSE]
-                      }
-                    }
-                  } else {
-                    .ind <- as.numeric(as.factor(mi$method))
-                    if (.m %in% c('mean-weighted','median-weighted')) {
-                      .we <- tapply(weight,.ind,'mean')
-                      .we <- .we ^ .power
-                      .we <- .we / sum(.we)
-                      .ind <- list(.ind,.we)
-                    }
-                    
-                    if (length(.id) > length(id)) {
-                      .idw <- which(.id %in% id)
-                      .ens[[paste0('ensemble_',.species,'_',.m)]] <- .getEnsembleDF(p[,.idw],w=.ind,method = .m)
-                    } else {
-                      .ens[[paste0('ensemble_',.species,'_',.m)]] <- .getEnsembleDF(p,w=.ind,method = .m)
-                    }
-                  }
-                }
-              } else {
-                .ind <- as.numeric(as.factor(mi$method))
-                if (method2 %in% c('mean-weighted','median-weighted')) {
-                  .we <- tapply(weight,.ind,'mean')
-                  .we <- .we ^ .power
-                  .we <- .we / sum(.we)
-                  .ind <- list(.ind,.we)
-                }
-                if (length(.id) > length(id)) {
-                  .idw <- which(.id %in% id)
-                  .ens[[1]] <- .getEnsembleDF(p[[.idw]],w=.ind,method = method2)
-                } else {
-                  .ens[[1]] <- .getEnsembleDF(p,w=.ind,method = method2)
-                }
-                
-              }
-            }
-            #---
-            if (.ci) {
-              if (length(.species) > 1) {
-                for (.sp in .species) {
-                  w <- which(id %in% .mi[[.sp]]$modelID)
-                  if (length(w) > 1) {
-                    .idw <- which(.id %in% id[w])
-                    .ens[paste0('ensemble_',.sp,'_',c('ci_lower','ci_upper'))] <- .getEnsembleDF(p[,.idw],w=.we[w],method = 'ci')
-                    
-                  } else {
-                    .ens <- .ens[,-which(colnames(.ens) %in% paste0('ensemble_',.sp,'_',c('ci_lower','ci_upper'))),drop=FALSE]
-                  }
-                }
-              } else {
-                if (length(.id) > length(id)) {
-                  .idw <- which(.id %in% id)
-                  .ens[paste0('ensemble_',.species,'_',c('ci_lower','ci_upper'))] <- .getEnsembleDF(p[,.idw],method = 'ci')
-                } else {
-                  .ens[paste0('ensemble_',.species,'_',c('ci_lower','ci_upper'))] <- .getEnsembleDF(p,method = 'ci')
-                }
-              }
-            }
-            #-----------
-            
-            if (filename != '') write.csv(.ens,filename,row.names = FALSE)
-            
-            .ens
+setMethod('ensemble', signature(x='sdmModels',newdata='data.frame'),
+          function(x,newdata,filename,setting,overwrite=FALSE,pFilename="",...) {
+            .ensemble(x,newdata,filename,setting,overwrite,pFilename,...)
           }
 )
 
-#########
-
-setMethod('ensemble', signature(x='sdmModels',newdata='SpatRaster'), 
-          function(x, newdata, filename,setting,overwrite=FALSE,pFilename="",...) {
-            if (missing(setting)) setting <- list(method='weighted',stat='AUC',power=1,expr=NULL,wtest=NULL)
-            
-            if (missing(filename)) filename <- ''
-            if (missing(pFilename)) pFilename=''
-            
-            if (missing(overwrite)) overwrite <- FALSE
-            
-            if (filename != '' && !overwrite) {
-              if (file.exists(filename)) stop('The specified filename does exist. You may use overwrite = TRUE or use a different filename...!')
-            }
-            
-            wtest <- id <- stat <- opt <- .power <- .mi <- .species <- NULL
-            
-            w <- .ensSetting(x,newdata,setting)
-            for (n in names(w)) assign(n,w[[n]])
-            
-            .n <- names(newdata)
-            p <- NULL
-            if (!all(x@setting@featureFrame@predictors %in% .n)) {
-              if (length(.n) == length(id)) {
-                if (!all(grepl('id_([[:digit:]]+)__sp',.n))) {
-                  stop('the newdata does not contain some or all the predictor variables required by the model...')
-                  #cat('\n ......... the input Raster object is considered as the predicted probabilities...\n')
-                  #names(newdata) <- paste0('id_',id,'__sp_',mi$species,'__m_',mi$method)
-                } else {
-                  if (!all(.getID_From_ModelNames(.n) %in% id)) {
-                    warning('It seems that the predicted rasters (in newdata) for some modelIDs (id) are not available..!')
-                  }
-                }
-                
-                p <- newdata
-              } else {
-                if (all(grepl('id_([[:digit:]]+)__sp',.n))) {
-                  .id <- .getID_From_ModelNames(.n)
-                  if (!all(id %in% .id)) {
-                    w <- which(id %in% .id)
-                    if (length(w) > 1) {
-                      warning(paste0('predictions of ',length(id) - length(w),' models are not available in newdata and so they don\'t contribute in the ensemble procedure!'))
-                      id <- id[w]
-                    } else stop('The predicted layers in newdata do not correspond to the selected modelIDs (id)!')
-                  }
-                  p <- newdata
-                  
-                  if (!all(.id %in% id)) {
-                    .id <- .id[.id %in% id]
-                    if (!all(.id == id)) {
-                      if (all(sort(.id) == id)) .id <- sort(.id)
-                      else warning('It seems that the id of predicted rasters (newdata) do not match with the modelIDs required for ensemble!')
-                    }
-                    p <- p[[.id]]
-                  }
-                  
-                } else if (all(grepl('sp_(.*)__m_',.n))) {
-                  # here I should write the codes for the methods of mean-weighted or mean-unweighted
-                  stop('the newdata does not contain some or all the predictor variables required by the model...')
-                } else stop('the newdata does not contain some or all the predictor variables required by the model...')
-                
-              }
-            }
-            #-----------------------------------
-            
-            if (is.null(p)) {
-              
-              p <- predict(x, newdata,id=id,filename=pFilename,overwrite=overwrite)
-              #----
-              if (nlyr(p) == 1) stop('Only 1 raster is generated by the predict function which is not enough for the ensemble procedure!')
-              if (nlyr(p) < length(id)) {
-                warning(paste0('predictions for ',length(id)-nlyr(p),' models are not generated correctly, so they are excluded from the ensemble procedure'))
-                id <- .getID_From_ModelNames(names(p))
-              }
-            }
-            
-            ######################
-            .ens <- rast(newdata,nlyrs=length(.species) * length(method))
-            if (nlyr(.ens) > 1) {
-              w <-c()
-              for (.sp in .species) {
-                for (j in method) {
-                  w <- c(w,paste0('ensemble_',.sp,'_',j))
-                }
-              }
-              set.values(.ens,1,NA,layer=1)
-            } else {
-              w <- paste0('ensemble_',method)
-            }
-            names(.ens) <- w
-            
-            ####################
-            if (is.null(weight)) {
-              weight <- .getWeights(x = x, mi = mi, wtest = wtest, id = id, stat = stat, opt = opt)
-              mi <- weight$mi
-              id <- mi$modelID
-              weight <- weight$weight
-              if (stat %in% c('Deviance','RMSE','MAE')) {
-                w <- max(weight,na.rm=TRUE)
-                if (w == 0) weight <- rep(1,length(weight))
-                else weight <- (w + 0.01*w) - weight
-              }
-            }
-            #-----
-            
-            .id <- .getID_From_ModelNames(names(p))
-            
-            weight <- weight ^ .power
-            weight <- weight / sum(weight)
-            
-            if (any(method %in% c('mean-weighted','mean-unweighted','median-weighted','median-unweighted'))) {
-              method2 <- method[method %in% c('mean-weighted','mean-unweighted','median-weighted','median-unweighted')]
-              method <- method[!method %in% c('mean-weighted','mean-unweighted','median-weighted','median-unweighted')]
-              if (length(method) == 0) method <- NULL
-            } else method2 <- NULL
-            #------------
-            
-            if (!is.null(method)) {
-              if (nlyr(.ens) > 1) {
-                for (.m in method) {
-                  if (.m %in% c('pa','entropy')) {
-                    .we <- .getWeights(x = x, mi = mi, wtest = wtest, id = id, stat = 'threshold', opt = opt)
-                    .we <- .we$weight
-                  } else if (.m == 'weighted') {
-                    .we <- weight
-                  } else .we <- NULL
-                  
-                  
-                  if (length(.species) > 1) {
-                    for (.sp in .species) {
-                      w <- which(id %in% .mi[[.sp]]$modelID)
-                      if (length(w) > 1) {
-                        .idw <- which(.id %in% id[w])
-                        .ens[[paste0('ensemble_',.sp,'_',.m)]] <- .getEnsembleR(p[[.idw]],w=.we[w],method = .m)
-                      } else {
-                        .ens <- .ens[[-which(names(.ens) == paste0('ensemble_',.sp,'_',.m))]]
-                      }
-                    }
-                  } else {
-                    if (length(.id) > length(id)) {
-                      .idw <- which(.id %in% id)
-                      .ens[[paste0('ensemble_',.species,'_',.m)]] <- .getEnsembleR(p[[.idw]],w=.we,method = .m)
-                    } else {
-                      .ens[[paste0('ensemble_',.species,'_',.m)]] <- .getEnsembleR(p,w=.we,method = .m)
-                    }
-                  }
-                }
-              } else {
-                if (length(.id) > length(id)) {
-                  .idw <- which(.id %in% id)
-                  if (filename == '') .ens <- .getEnsembleR(p[[.idw]],w=weight,method = method)
-                  else .ens <- .getEnsembleR(p[[.idw]],w=weight,method = method,filename = filename,overwrite = overwrite,...)
-                } else {
-                  if (filename == '') .ens <- .getEnsembleR(p,w=weight,method = method)
-                  else .ens <- .getEnsembleR(p,w=weight,method = method,filename = filename,overwrite = overwrite,...)
-                }
-                names(.ens) <- paste0('ensemble_',method)
-              }
-            }
-            #-----------
-            #-----------
-            if (!is.null(method2)) {
-              if (nlyr(.ens) > 1) {
-                for (.m in method2) {
-                  if (length(.species) > 1) {
-                    for (.sp in .species) {
-                      w <- which(id %in% .mi[[.sp]]$modelID)
-                      if (length(w) > 1) {
-                        .idw <- which(.id %in% id[w])
-                        .ind <- as.numeric(as.factor(mi$method[w]))
-                        if (.m %in% c('mean-weighted','median-weighted')) {
-                          .we <- tapply(weight[w],.ind,'mean')
-                          .we <- .we ^ .power
-                          .we <- .we / sum(.we)
-                          .ind <- list(.ind,.we)
-                        }
-                        .ens[[paste0('ensemble_',.sp,'_',.m)]] <- .getEnsembleR(p[[.idw]],w=.ind,method = .m)
-                      } else {
-                        .ens <- .ens[[-which(names(.ens) == paste0('ensemble_',.sp,'_',.m))]]
-                      }
-                    }
-                  } else {
-                    .ind <- as.numeric(as.factor(mi$method))
-                    if (.m %in% c('mean-weighted','median-weighted')) {
-                      .we <- tapply(weight,.ind,'mean')
-                      .we <- .we ^ .power
-                      .we <- .we / sum(.we)
-                      .ind <- list(.ind,.we)
-                    }
-                    
-                    if (length(.id) > length(id)) {
-                      .idw <- which(.id %in% id)
-                      .ens[[paste0('ensemble_',.species,'_',.m)]] <- .getEnsembleR(p[[.idw]],w=.ind,method = .m)
-                    } else {
-                      .ens[[paste0('ensemble_',.species,'_',.m)]] <- .getEnsembleR(p,w=.ind,method = .m)
-                    }
-                  }
-                }
-              } else {
-                .ind <- as.numeric(as.factor(mi$method))
-                if (method2 %in% c('mean-weighted','median-weighted')) {
-                  .we <- tapply(weight[w],.ind,'mean')
-                  .we <- .we ^ .power
-                  .we <- .we / sum(.we)
-                  .ind <- list(.ind,.we)
-                }
-                if (length(.id) > length(id)) {
-                  .idw <- which(.id %in% id)
-                  if (filename == '') .ens <- .getEnsembleR(p[[.idw]],w=.ind,method = method2)
-                  else .ens <- .getEnsembleR(p[[.idw]],w=.ind,method = method2,filename = filename,overwrite = overwrite,...)
-                } else {
-                  if (filename == '') .ens <- .getEnsembleR(p,w=.ind,method = method2)
-                  else .ens <- .getEnsembleR(p,w=.ind,method = method2,filename = filename,overwrite = overwrite,...)
-                }
-                names(.ens) <- paste0('ensemble_',method2)
-              }
-            }
-            
-            if (filename != '' && nlyr(.ens) > 1) .ens <- writeRaster(.ens,filename,overwrite = overwrite,...)
-            
-            .ens
+setMethod('ensemble', signature(x='sdmModels',newdata='SpatRaster'),
+          function(x,newdata,filename,setting,overwrite=FALSE,pFilename="",...) {
+            .ensemble(x,newdata,filename,setting,overwrite,pFilename,...)
           }
 )

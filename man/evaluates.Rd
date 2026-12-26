@@ -13,10 +13,10 @@
 \alias{show,sdmEvaluate-method}
 
 
-\title{evaluate for accuracy}
+\title{Evaluate predictions and retrieve the records used for evaluation}
 
 \description{
-evaluates for accuracy 
+Calculate evaluation statistics or extract them from fitted models. Retrieve training or test observations for a replicate.
 }
 
 \usage{
@@ -30,7 +30,7 @@ getReplication(x, id, replication, species, run, index, test)
 \arguments{
   \item{x}{a numeric vector or a \code{sdmdata} object including the observed values; a \code{sdmModels} object in \code{getEvaluation}}
   \item{p}{a numeric vector or a \code{RasterLayer} including the predicted values}
-  \item{id}{a single numeric value, indicates the modelID}
+  \item{id}{model ID or vector of model IDs for evaluation. Supply a single ID for a replication.}
   \item{wtest}{character, which test data should be used: "training", "test.dep", or "test.indep"?}
   \item{stat}{character, statistics that should be extracted from the \code{sdmEvaluate} object}
   \item{opt}{a numeric value, indicates which threshold optimisation criterion should be considered if a threshold-based statistic is selected in stat}
@@ -42,10 +42,30 @@ getReplication(x, id, replication, species, run, index, test)
   \item{...}{additional arguments (see details)}
   }
 \details{
-Evaluates the preformance (accuracy) given the observed values, and the predicted values. As additional argument, the distribution of data can be specified (through \code{distribution}), that can be either of \code{'binomial'}, \code{'gaussian'}, \code{'laplase'}, or \code{'poisson'}. If not specified, it will be guessed by the function!
+For Poisson deviance a positive count predicted with mean zero contributes
+infinite deviance. A negative mean gives an undefined deviance. Neither
+case is silently discarded. See \code{\link{sdmSetting}} for the leaf
+estimates used by the count tree and forest methods.
 
-\code{getEvaluation} can be used to get the evaluation results from a fitted model (\code{sdmModels} object that is output of the \code{sdm} function). Each model in \code{sdmModels} has a modelID, that can be specified in \code{w} argument. If \code{w} is not specified or more than a modelID is specified, then a data.frame is generated that contains the statistics specified in \code{stat}. For a single model (if the length of \code{w} is 1), \code{stat} can be 1 (threhold_independent statistics), or 2 (threshold_based statistics) or NULL (both groups). If more than a model is specified (\code{w} is either NULL or has a length greater than 1), stat can be the name of statistics such as \code{'AUC', 'COR', 'Deviance', 'obs.prevalence', 'threshold', 'sensitivity', 'specificity', 'TSS','MCC', 'Kappa', 'NMI', 'phi', 'ppv', 'npv', 'ccr', 'prevalence'}. 
-If either of the threshold_based stats is selected, \code{opt} can also be specified to select one of the criteria for optimising the threshold. The possible value can be between 1 to 15 for \code{"sp=se", "max(se+sp)", "min(cost)", "minROCdist", "max(kappa)", "max(ppv+npv)", "ppv=npv", "max(NMI)", "max(ccr)", "prevalence", "max(MCC)", "P10", "P5", "P1", "P0"} criteria, respectively. P10, P5, P1 refer to 10th, 5th, and 1st percentiles of presence records in the evaluation dataset, respectively for which the suitability value is used as the threshold. By choosing P0, the minimum suitability value across presence records is selected as the threshold.
+For \code{getEvaluation}, the default partition is selected separately for each model, in order of preference \code{"test.indep"}, \code{"test.dep"}, then \code{"training"}. To compare the same partition across models, supply \code{wtest}. Models missing that evaluation are omitted with a warning.
+
+For \code{evaluates(x)} with fitted models and no prediction argument, the ensemble is evaluated on the independent test group when it exists and the training group otherwise. Set \code{wtest} to select a group explicitly. A dependent test set (\code{"test.dep"}) requires models from the same partition. The \code{setting} list controls how ensemble predictions are combined.
+
+Observed and predicted vectors must have equal length. Missing values are omitted in pairs. A constant prediction has undefined correlation. Other available metrics are retained. For Poisson deviance a positive count at a zero predicted mean yields infinity. A negative predicted mean makes deviance undefined and yields \code{NA}.
+
+For a bootstrap replicate, \code{getReplication(x, id=1, test=FALSE, index=TRUE)} returns training row positions in draw order, including repeated positions. With \code{index=FALSE} it returns the corresponding observed responses in that same order. With \code{test=TRUE} it returns the out-of-bag records. Old saved models retain their stored partitions. Refit to include repeated observations when an earlier fit only stored unique rows.
+
+For a mixture of binary and numeric responses, \code{getEvaluation} reports the applicable statistics for each model and uses \code{NA} where a statistic does not apply.
+
+\code{evaluates} compares observed and predicted values. As additional argument, the distribution of data can be specified (through \code{distribution}), that can be either of \code{'binomial'}, \code{'gaussian'}, \code{'laplase'}, or \code{'poisson'}. If not specified, it will be guessed by the function!
+
+Supply \code{id} to select models. Omitting \code{id} selects all eligible models.
+For a single ID, \code{stat=1} returns threshold-independent statistics and
+\code{stat=2} returns the threshold table. Use statistic names such as
+\code{c("AUC","TSS")} to request selected columns in a data frame.
+The comparison at each threshold uses predictions greater than or equal
+to the threshold. Ties in an optimum select the first ascending threshold.
+If a threshold-based statistic is selected, \code{opt} can also be specified to select one of the criteria for optimising the threshold. The possible value can be between 1 to 15 for \code{"sp=se", "max(se+sp)", "min(cost)", "minROCdist", "max(kappa)", "max(ppv+npv)", "ppv=npv", "max(NMI)", "max(ccr)", "prevalence", "max(MCC)", "P10", "P5", "P1", "P0"} criteria, respectively. P10, P5, P1 refer to 10th, 5th, and 1st percentiles of presence records in the evaluation dataset, respectively for which the suitability value is used as the threshold. By choosing P0, the minimum suitability value across presence records is selected as the threshold.
 
 \code{getReplication} returns portion of records randomly selected through data partitioning using one of the replication methods (e.g., 'cv', 'boot', 'sub').
 }
@@ -68,95 +88,29 @@ Naimi, B., Araujo, M.B. (2016) sdm: a reproducible and extensible R platform for
 
 }
 
-\seealso{# }
+\seealso{\code{\link{getModelInfo}}, \code{\link{sdm}}}
 
 \examples{
-\dontrun{
-file <- system.file("external/model.sdm", package = "sdm")
+obs <- c(1,1,0,1,0,0,0,1,1,1,0)
+pred <- c(.69,.04,.05,.95,.04,.65,.09,.61,.75,.84,.15)
+evaluates(obs,pred)
 
-m <- read.sdm(filename = file) # a sdmModels Object (fitted using sdm function)
+file <- system.file("external/pa_df.csv", package="sdm")
+d <- sdmData(sp ~ b15 + NDVI, train=read.csv(file))
+m <- sdm(sp ~ b15 + NDVI, data=d, methods="glm", seed=13,
+         replication="sub", test.percent=30, n=2, var.importance=FALSE)
+getModelInfo(m)
+getEvaluation(m, id=1, wtest="training", stat=1)
+getEvaluation(m, id=1, wtest="test.dep", stat=2)
+getEvaluation(m, id=1:2, wtest="test.dep", stat=c("AUC","TSS"), opt=2)
 
-getModelInfo(x = m)
-
-# there are 4 models in the sdmModels object
-
-# so let's take a look  at all the results for the model with a modelID of 1
-
-# evaluation using training data (both threshold_independent and threshold_based groups):
-
-getEvaluation(m, w = 1, wtest = 'training') 
-
-getEvaluation(m, w = 1, wtest = 'training', stat = 1) # stat = 1 (threshold_independent)
-
-getEvaluation(m, w = 1, wtest = 'test.dep', stat = 2) # stat = 2 (threshold_based)
-
-getEvaluation(m, w = 1:3, wtest = 'test.dep', stat = c('AUC','TSS'), opt = 2) 
-
-getEvaluation(m, opt = 1) # all models
-
-getEvaluation(m, stat = c('TSS', 'Kappa', 'AUC'), opt = 1) # all models
-
-
-############
-
-#example for evaluation:
-
-evaluates(x = c(1, 1, 0, 1, 0, 0, 0, 1, 1, 1, 0),
-          p = c(0.69, 0.04, 0.05, 0.95, 0.04, 0.65, 0.09, 0.61, 0.75, 0.84, 0.15))
-
-##############
-# Example for getReplication:
-
-
-df <- read.csv(file) # load a csv file
-
-head(df)
-
-d <- sdmData(formula = sp ~ b15 + NDVI, train = df) # sdmdata object
-
-d
-#----
-# fit SDMs using 2 methods and a subsampling replication method with 2 replications:
-
-m <- sdm(formula = sp ~ b15 + NDVI, data = d, methods = c('glmpoly', 'gbm'), replication = 'sub', test = 30, n = 2)
-
-m
-
-
-# randomly drawn species records for test data in the second replication (run) of subsampling:
-getReplication(formula = m, replication = 'sub', run = 2) 
-
-getReplication(formula = m, replication = 'sub', run = 2, test = FALSE) # drawn record in the training partition
-
-ind <- getReplication(x = m, replication = 'sub', run = 2, index = TRUE) # index of the selected test record 
-
-head(ind)
-
-.df <- as.data.frame(m@data) # convert sdmdata object in the model to data.frame
-
-head(.df)
-
-.df <- .df[.df$rID \%in\% ind, ] # the full test dataset drawn (second replication)
-
-pr <- predict(m,.df) # predictions of all the methods for the test dataset 
-
-
-
-pr <- predict(m, .df) # predictions of all the methods for the test dataset 
-
-
-head(pr) 
-
-e <- evaluates(x = .df$sp, p = pr[,1]) # evaluates for the first method using the selected test data
-
+# Replication indices are positions within the training data.
+rows <- getReplication(m, id=2, index=TRUE, test=TRUE)
+test <- as.data.frame(d, grp="train")[rows,,drop=FALSE]
+pr <- predict(m, test, id=2)
+e <- evaluates(test$sp, pr[[1]])
 e@statistics
-
-e@threshold_based
-
-
 }
-}
-
 \keyword{spatial}
 \keyword{data}
 \keyword{accuracy}

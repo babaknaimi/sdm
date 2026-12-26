@@ -1,7 +1,7 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  Feb. 2019
-# Last update: July 2025
-# Version 1.4
+# Last update: Dec. 2026
+# Version 1.6
 # Licence GPL v3
 #-----------------------------
 
@@ -17,6 +17,9 @@
   env1 <- env1[w]
   env2 <- env2[w]
   h <- h[w]
+  if (!length(h)) stop('No complete records for the selected predictors and species.')
+  if (length(unique(env1))<2L || length(unique(env2))<2L)
+    stop('Both predictors must vary among the complete records.')
   .min1 <- min(env1)
   .max1 <- max(env1)
   .min2 <- min(env2)
@@ -334,6 +337,7 @@ setMethod('niche', signature(x='sdmdata'),
               .nh <- x@species.names[1]
               if (length(x@species.names) > 1) warning('Since the species name is not specified in n argument, the first species in the sdmdata object is considered!')
             } else {
+              .nh <- x@species.names[1]
               if (any(n %in% x@species.names)) {
                 .nh <- n[n %in% x@species.names]
                 if (length(.nh) > 1) {
@@ -369,7 +373,7 @@ setMethod('niche', signature(x='RasterStackBrick',h='sdmdata'),
           function(x,h,n,.size=1e6,plot,out,...) {
             if (is.null(coords(h))) stop('sdmdata object does not have spatial coordinates!')
             else {
-              df <- h[1:nrow(h@features),]
+              df <- .getDataFrame(h)
               nxy <- colnames(coords(h))
             }
             
@@ -471,165 +475,63 @@ setMethod('niche', signature(x='SpatRaster',h='SpatRaster'),
 
 setMethod('niche', signature(x='SpatRaster',h='SpatVector'), 
           function(x,h,n,.size=1e6,plot,out,...) {
-            .po <- dim(h)[2] == 0 # if h is SpaialPoints -> PO
-            
             if (missing(.size)) .size <- 1e6
-            
             if (missing(plot) || !is.logical(plot)) plot <- TRUE
             if (missing(out) || !is.logical(out)) out <- FALSE
-            
-            if (nlyr(x) < 2) stop('The number of Raster layers in x is less than 2!')
-            #==============================
-            #----- n specifies the name of environmental variables (two first items)
-            #----- and its third item the name of column in species data points
-            #----- If it is not specified appropriately, it may be guessed, or the warning/error may be generated!
-            if (missing(n)) {
-              n <- names(x)[1:2]
-              .nh <- n[n %in% names(h)]
-              if (.po) {
-                warning('Since n is not specified, niche is generated based on the first two layers in x!')
-              } else {
-                # to guess:
-                if (ncol(h) > 1) {
-                  w <- which(sapply(head(h),class) %in% c('numeric','integer'))
-                  if (length(w) == 1 && all(range(h[,w],na.rm = TRUE) <= 1) && all(range(h[,w],na.rm = TRUE) >= 0)) {
-                    .nh <- names(h)[w]
-                    warning(paste0('The name of the column containing the species data in the SpatialPointsDataFrame (h) is not specified; So, ',.nh,' is used here!'))
-                  } else if (length(w) == 0) {
-                    .po <- TRUE
-                    warning('Since the name of the species column is not specified in the argument n, it is assumed that the species data specified as the SpatialPointsDataFrame in the h argument is Presence-Only data!')
-                  } else stop('The name of the column containing the species data in the SpatialPointsDataFrame (h) should be specified in the argument n; Example:... n=c("predictor1","predictor2","species")')
-                } else {
-                  if (all(range(h[,1],na.rm = TRUE) <= 1) && all(range(h[,1],na.rm = TRUE) >= 0)) {
-                    .nh <- names(h)[1]
-                    warning(paste0('The name of the column containing the species data in the SpatialPointsDataFrame (h) is not specified in n; So, ',.nh,' is used here!'))
-                  } else {
-                    .po <- TRUE
-                    warning('Since the name of the species column is not specified in the argument n, it is assumed that the species data specified as the SpatialPointsDataFrame in the h argument is Presence-Only data!')
-                  }
-                }
-              }
-            } else {
-              if (is.character(n)) {
-                if (any(!n %in% c(names(x),names(h)))) stop('The names specified in n do not exist in x!')
-                if (length(n) > 3) {
-                  if (.po) {
-                    n <- n[1:2]
-                    warning('The first two names in n are used!')
-                  } else {
-                    .nh <- n[n %in% names(h)]
-                    if (length(.nh) == 0) stop('No column name (species data) is specified in the n argument!')
-                    else if ((length(.nh) > 1)) stop('Only one name (column name from species data) should be specified in the n argument (check the help)!')
-                    
-                    n <- n[n %in% names(x)]
-                    if (length(n) > 2) {
-                      n <- n[1:2]
-                      warning(paste0('Only ',n[1],' and ',n[2],' are considered!'))
-                    }
-                  }
-                } else if (length(n) == 3) {
-                  if (.po) {
-                    n <- n[1:2]
-                    .nh <- n[n %in% names(h)]
-                    warning('The first two names in n are used!')
-                  } else {
-                    .nh <- n[n %in% names(h)]
-                    if (length(.nh) == 0) stop('No column name (species data) is specified in the n argument!')
-                    else if ((length(.nh) > 1)) stop('Only one name (column name from species data) should be specified in the n argument (check the help)!')
-                    
-                    n <- n[n %in% names(x)]
-                  }
-                } else if (length(n) == 2) {
-                  if (!.po) {
-                    .nh <- n[n %in% names(h)]
-                    if (length(.nh) > 1) stop('Only one name (column name from species data) should be specified in the n argument (check the help)!')
-                    else if (length(.nh) == 0) {
-                      # to guess the species column (the column with the range between 0-1):
-                      if (ncol(h) > 1) {
-                        w <- which(sapply(head(h),class) %in% c('numeric','integer'))
-                        if (length(w) == 1 && all(range(h[,w],na.rm = TRUE) <= 1) && all(range(h[,w],na.rm = TRUE) >= 0)) {
-                          .nh <- names(h)[w]
-                          warning(paste0('The name of the column containing the species data in the SpatialPointsDataFrame (h) is not specified; So, ',.nh,' is used here!'))
-                        } else if (length(w) == 0) {
-                          .po <- TRUE
-                          warning('Since the name of the species column is not specified in the argument n, it is assumed that the species data specified as the SpatialPointsDataFrame in the h argument is Presence-Only data!')
-                        } else stop('The name of the column containing the species data in the SpatialPointsDataFrame (h) should be specified in the argument n; Example:... n=c("predictor1","predictor2","species")')
-                      } else {
-                        if (all(range(h[,1],na.rm = TRUE) <= 1) && all(range(h[,1],na.rm = TRUE) >= 0)) {
-                          .nh <- names(h)[1]
-                          warning(paste0('The name of the column containing the species data in the SpatialPointsDataFrame (h) is not specified in n; So, ',.nh,' is used here!'))
-                        } else {
-                          .po <- TRUE
-                          warning('Since the name of the species column is not specified in the argument n, it is assumed that the species data specified as the SpatialPointsDataFrame in the h argument is Presence-Only data!')
-                        }
-                      }
-                    } else {
-                      n <- n[n %in% names(x)]
-                      if (length(n) < 2) {
-                        n <- c(n,sample(.excludeVector(names(x),n),2-length(n)))
-                        if (nlyr(x) > 2) warning(paste0('Predictors ',n[1],', and ',n[2],', are used!'))
-                      }
-                    }
-                  }
-                } else {
-                  # n == 1 (the name of species may only be specified!)
-                  if (!.po) {
-                    .nh <- n[n %in% names(h)]
-                    if (length(.nh) == 0) {
-                      
-                      n <- n[n %in% names(x)]
-                      if (length(n) < 2) {
-                        n <- c(n,sample(.excludeVector(names(x),n),2-length(n)))
-                        if (nlyr(x) > 2) warning(paste0('Predictors ',n[1],', and ',n[2],', are used!'))
-                      }
-                      # to guess the species column (the column with the range between 0-1):
-                      if (ncol(h) > 1) {
-                        w <- which(sapply(head(h),class) %in% c('numeric','integer'))
-                        if (length(w) == 1 && all(range(h[,w],na.rm = TRUE) <= 1) && all(range(h[,w],na.rm = TRUE) >= 0)) {
-                          .nh <- names(h)[w]
-                          warning(paste0('The name of the column containing the species data in the SpatialPointsDataFrame (h) is not specified; So, ',.nh,' is used here!'))
-                        } else if (length(w) == 0) {
-                          .po <- TRUE
-                          warning('Since the name of the species column is not specified in the argument n, it is assumed that the species data specified as the SpatialPointsDataFrame in the h argument is Presence-Only data!')
-                        } else stop('The name of the column containing the species data in the SpatialPointsDataFrame (h) should be specified in the argument n; Example:... n=c("predictor1","predictor2","species")')
-                      } else {
-                        if (all(range(h[,1],na.rm = TRUE) <= 1) && all(range(h[,1],na.rm = TRUE) >= 0)) {
-                          .nh <- names(h)[1]
-                          warning(paste0('The name of the column containing the species data in the SpatialPointsDataFrame (h) is not specified in n; So, ',.nh,' is used here!'))
-                        } else {
-                          .po <- TRUE
-                          warning('Since the name of the species column is not specified in the argument n, it is assumed that the species data specified as the SpatialPointsDataFrame in the h argument is Presence-Only data!')
-                        }
-                      }
-                    } else {
-                      n <- names(x)[1:2]
-                      if (nlyr(x) > 2) warning('Since the name of the two environmental variables are not specified in n, the niche is generated based on the first two layers in x!')
-                    }
-                  } else {
-                    n <- n[n %in% names(x)]
-                    if (length(n) < 2) {
-                      n <- c(n,sample(.excludeVector(names(x),n),2-length(n)))
-                      if (nlyr(x) > 2) warning(paste0('Predictors ',n[1],', and ',n[2],', are used!'))
-                    }
-                  }
-                }
-              } else stop('The n argument should be a character vector containing 3 items, the first two, specifying the name of the predictors, and the third specifies the column in species points data (not needed if it is Presence-Only)!')
+            if (nlyr(x)<2) stop('At least two raster layers are needed.')
+            if (missing(n)) n <- character()
+            if (!is.character(n) || !all(n %in% c(names(x),names(h))))
+              stop('Specify predictor and species names from x and h.')
+            # The third name identifies the response, even if the points
+            # also carry attributes named after the raster layers.
+            vars <- n[n %in% names(x)]
+            if (length(n)==3L && n[3] %in% names(h) && all(n[1:2] %in% names(x))) {
+              .nh <- n[3]
+              vars <- n[1:2]
+            } else .nh <- n[!n %in% names(x)]
+            if (length(.nh)>1L) stop('Specify one species column in n.')
+            if (anyDuplicated(vars)) stop('Select two distinct predictors.')
+            if (length(vars)!=2L && nlyr(x)>2L) warning('Using the first two available predictors.')
+            n <- c(vars,setdiff(names(x),vars))[1:2]
+            if (!length(.nh) && ncol(h)>0L) {
+              attrs <- as.data.frame(h)
+              candidates <- vapply(attrs,function(z) {
+                (is.numeric(z) || is.logical(z)) && any(!is.na(z)) &&
+                  all(z>=0 & z<=1,na.rm=TRUE)
+              },logical(1))
+              .nh <- names(attrs)[candidates]
+              if (length(.nh)>1L) stop('Specify the species column as the third name in n.')
+              if (length(.nh)) warning(paste('Using species column',.nh))
+              else warning('No species column identified. Treating the points as presence-only.')
             }
-            #=================
+
             x <- x[[n]]
-            
-            if (.po) {
-              .es <- .getEnvSpace2(x,limit=.size)
-              .cp <- cellFromXY(x,h)
-              .ca <- cellFromXY(x,.es@coords)
+            if (terra::geomtype(h)!='points' || nrow(terra::crds(h))!=nrow(h))
+              stop('Supply one point per record.')
+            xy <- .alignXY(terra::crds(h),crs(h),crs(x))
+            cells <- cellFromXY(x,xy)
+            .pointOverlap(cells,crs(h),crs(x),'species',xy,x)
+            if (!length(.nh)) {
+              .cp <- cells[!is.na(cells)]
+              if (ncell(x) > (.size*1.3)) {
+                .ca <- terra::spatSample(x,.size,cells=TRUE,na.rm=TRUE)[[1]]
+              } else .ca <- as.data.frame(x,cells=TRUE,na.rm=TRUE)[[1]]
               .ca <- .ca[!.ca %in% .cp]
               hv <- data.frame(x[c(.ca,.cp)])
-              .niche <- .nicheSpace(h=c(rep(0,length(.ca)),rep(1,length(.cp))),env1 = hv[,n[1]],env2 = hv[,n[2]],names=n)
+              response <- c(rep(0,length(.ca)),rep(1,length(.cp)))
+              if (!any(response==1 & stats::complete.cases(hv)))
+                stop('No presence has complete values for both predictors.')
             } else {
-              hv <- data.frame(extract(x,h,ID=FALSE))
-              .niche <- .nicheSpace(h=h[[.nh]][,1],env1 = hv[,n[1]],env2 = hv[,n[2]],names=n)
+              response <- h[[.nh]][,1]
+              if (is.factor(response) || is.character(response)) {
+                z <- suppressWarnings(as.numeric(as.character(response)))
+                if (any(is.na(z) & !is.na(response))) stop('Supply numeric habitat scores or 0/1 labels.')
+                response <- z
+              }
+              hv <- terra::extract(x,xy)
             }
-            
+            .niche <- .nicheSpace(h=response,env1=hv[[1]],env2=hv[[2]],names=n)
+
             if (plot) {
               print(plot(.niche,...))
               if (out) return(.niche)
@@ -640,55 +542,31 @@ setMethod('niche', signature(x='SpatRaster',h='SpatVector'),
 
 setMethod('niche', signature(x='SpatRaster',h='sdmdata'), 
           function(x,h,n,.size=1e6,plot,out,...) {
-            if (is.null(coords(h))) stop('sdmdata object does not have spatial coordinates!')
-            else {
-              df <- h[1:nrow(h@features),]
-              nxy <- colnames(coords(h))
-            }
-            
-            nf <- .excludeVector(h@features.name,h@factors)
-            #----
             if (missing(.size)) .size <- 1e6
-            if (missing(plot) || !is.logical(plot)) plot <- TRUE
-            if (missing(out) || !is.logical(out)) out <- FALSE
-            #-----
-            if (missing(n)) {
-              n <- nf[1:2]
-              if (length(nf) > 2) warning('Since n is not specified, niche is generated based on the first two predictors in the sdmdata object!')
-              .nh <- h@species.names[1]
-              if (length(h@species.names) > 1) warning('Since the species name is not specified in n argument, the first species in the sdmdata object is considered!')
-            } else {
-              if (any(n %in% h@species.names)) {
-                .nh <- n[n %in% h@species.names]
-                if (length(.nh) > 1) {
-                  .nh <- .nh[1]
-                  warning('More than one species name is specified in n; the first one is considered!')
-                }
-              } else {
-                .nh <- h@species.names[1]
-              }
-              n <- n[n %in% nf]
-              if (length(n) > 2) {
-                n <- n[1:2]
-                warning('More than two predictors is specified in n; the first two are considered!')
-              } else if (length(n) == 1) {
-                n <- c(n,sample(.excludeVector(nf,n),2-length(n)))
-                if (length(nf) > 2) warning(paste0('Predictors ',n[1],', and ',n[2],', are used!'))
-              } else if (length(n) == 0) {
-                n <- nf[1:2]
-                if (length(nf) > 2) warning(paste0('It seems that the predictor names specified in n do not exist; Predictors ',n[1],', and ',n[2],', are used!'))
-              }
+            if (is.null(coords(h))) stop('sdmdata object does not have spatial coordinates!')
+            if (missing(n)) n <- character()
+            nf <- intersect(setdiff(h@features.name,h@factors),names(x))
+            if (length(nf)<2L) stop('Two numeric predictors must be shared by x and h.')
+            if (!is.character(n) || !all(n %in% c(nf,h@species.names)))
+              stop('Specify shared numeric predictors and a species name in n.')
+            sp <- n[n %in% h@species.names]
+            if (length(sp)>1L) stop('Specify one species column in n.')
+            if (!length(sp)) {
+              sp <- h@species.names[1]
+              if (length(h@species.names)>1L) warning(paste('Using the first species',sp))
             }
-            #------------
-            if (h@species[[.nh]]@type == "Presence-Only") {
-              df <- df[,nxy]
-              df <- vect(df,nxy)
-            } else {
-              df <- df[,c(nxy,.nh)]
-              df <- vect(df,nxy)
-            }
-            #----
-            n <- c(n,.nh)
-            niche(x=x,h=df,n=n,.size = .size,plot = plot,out=out,...)
+            vars <- n[n %in% nf]
+            if (anyDuplicated(vars)) stop('Select two distinct predictors.')
+            if (length(vars)!=2L && length(nf)>2L) warning('Using the first two available predictors.')
+            vars <- c(vars,setdiff(nf,vars))[1:2]
+            df <- .getSpeciesRecords(h,sp=sp)
+            df <- df[!is.na(df[[sp]]),,drop=FALSE]
+            if (!nrow(df)) stop('No records for the selected species.')
+            index <- match(df$rID,h@info@coords[,1])
+            xy <- as.matrix(h@info@coords[index,2:3,drop=FALSE])
+            pts <- vect(xy,type='points',crs=if (.knownCRS(h@info@crs)) h@info@crs else '')
+            po <- h@species[[sp]]@type=='Presence-Only'
+            if (!po) pts[[sp]] <- df[[sp]]
+            niche(x=x,h=pts,n=c(vars,if (!po) sp),.size=.size,plot=plot,out=out,...)
           }
 )

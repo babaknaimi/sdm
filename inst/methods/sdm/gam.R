@@ -1,26 +1,28 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  Feb 2024
-# Version 1.4
+# Date (last update):  Dec. 2026
+# Version 1.7
 # Licence GPL v3
 
 #-------------
 methodInfo <-list(name=c('gam','GAM'),
            packages='mgcv',
-           modelTypes = c('pa','pb','ab','n'),
-           fitParams = list(v='sdmVariables',data='data.frame'),
+           modelTypes = c('pa','pb','ab','gaussian','n'),
+           fitParams = list(v='sdmVariables',data='sdmDataFrame'),
            fitSettings = list(family=binomial(link='logit'),k=-1,bs='tp',weights=NULL,subset=NULL,na.action='na.omit',offset=NULL,method='GCV.Cp',optimizer=c("outer","newton"),select=FALSE,knots=NULL,sp=NULL,min.sp=NULL,H=NULL,gamma=1,fit=TRUE,paraPen=NULL,G=NULL),
            fitFunction = function(v,data,k=-1,bs='tp',...) {
-             .f <- .getFormula.gammgcv(n=c(v@response,v@variables$numeric),nFact = v@variables$nFact,k=k,bs=bs)
-             gam(formula = .f, data = data,...)
+             .f <- .smoothFormula(v,data,.getFormula.gammgcv,k=k,bs=bs)
+             # The formula must retain its calling frame for weights and offsets.
+             s <- mgcv::s
+             mgcv::gam(formula = .f, data = data,...)
            },
            settingRules = function(x='sdmVariables',f='fitSettings') {
-             if (x@distribution == 'poisson') f[['family']] <- x@distribution
+             if (x@distribution %in% c('poisson','gaussian')) f[['family']] <- x@distribution
              else if (x@distribution == 'multinomial') f[['family']] <- 'multinom'
              
              list(fitSettings=f)
            },
            tuneParams = NULL,
-           predictParams=list(object='model',newdata='data.frame'),
+           predictParams=list(object='model',newdata='sdmDataFrame'),
            predictSettings=list(type='response'),
            predictFunction='predict.gam',
            #------ metadata (optional):

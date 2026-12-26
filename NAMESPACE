@@ -1,10 +1,10 @@
 import(sp,methods)
 importFrom("graphics", "abline", "legend", "par", "points","lines","boxplot","barplot","arrows","segments","text","axis")
 importFrom("grDevices", "colorRampPalette")
-importFrom("stats", "as.formula", "cor", "cov","cor.test","coefficients", "density","formula", "glm",
+importFrom("stats", "as.formula", "binomial", "cor", "cov","cor.test","coefficients", "density","formula", "glm",
              "lm","kmeans","mahalanobis","median","model.frame","model.matrix","optim","plogis","poly","princomp","predict.glm","qt","quantile",
-           "supsmu", "sd","terms","terms.formula","wilcox.test")
-importFrom("utils", "combn", "data", "read.csv","object.size","install.packages","remove.packages","write.csv")
+           "supsmu", "sd","terms","terms.formula")
+importFrom("utils", "as.person", "bibentry", "combn", "data", "read.csv","object.size","write.csv")
 importFrom("parallel", "makeForkCluster", "makePSOCKcluster", "detectCores","clusterExport","clusterEvalQ","stopCluster","parLapply")
 importFrom("raster", "addLayer","brick","calc","coordinates","density","extent","extension","getValues","nlayers","predict","projection","projection<-", "raster", "stack" ,"setZ","sampleRandom",
            "sampleStratified","scale","setValues","Which")

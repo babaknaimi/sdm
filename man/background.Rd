@@ -12,7 +12,7 @@ The function uses different methods to generate background or pseudo-absence rec
 }
 
 \usage{
-background(x, n, method, bias, sp, setting)
+background(x, n, method, bias, sp, setting, remove = FALSE)
 }
 
 \arguments{
@@ -20,8 +20,9 @@ background(x, n, method, bias, sp, setting)
   \item{n}{numeric, number of background records to sample}
   \item{method}{a character, specifies the method of background generation; can be either \code{gRandom}, \code{eRandom}, \code{gDist}, or \code{eDist}}
   \item{bias}{optional, a Raster object (SpatRaster or RasterLayer) with a single layer that specifies bias map which can ONLY be used by the method \code{gRandom} }
-  \item{sp}{species presence locations (either as a SpatVector/SpatialPoints or a data.frame/matrix object); this argument is needed if the method is either \code{gDist} or \code{eDist} }
-  \item{setting}{optional, a list containing additional settings required by different methods (see details)}
+  \item{sp}{presence locations as a SpatVector, SpatialPoints or a two-column data frame or matrix of x and y coordinates in the predictor CRS. Required for \code{gDist}, \code{eDist} and for \code{gRandom} with \code{remove = TRUE}.}
+  \item{setting}{optional list of method settings, including \code{replace} for \code{eRandom}. See details.}
+  \item{remove}{logical. For \code{gRandom}, exclude cells containing a presence in \code{sp}. The default \code{FALSE} keeps these cells eligible.}
   
   }
 \details{
@@ -34,6 +35,49 @@ The following methods are available:
 - gDist (random sampling weighted by geographic distance): This method uses a random selection of locations over geographical space but gives more weights to locations with larger distance to species presence locations.
 
 - eDist (random sampling weighted by environmental distance): This method uses a random selection of locations over geographical space but gives more weights to locations with environmental conditions that are more dissimilar to the species presence locations.
+
+For \code{eRandom} and \code{eDist}, supply predictor names or layer indices
+in \code{setting = list(factors = "cover")} to identify categorical predictors.
+Layers already marked as factors are recognised automatically. Only continuous
+predictors enter the environmental calculations. All predictors are returned
+at the selected cells. At least one continuous predictor is required.
+
+For \code{eDist}, the default weight is the squared Mahalanobis distance
+from the mean environment of presence locations, with sample covariance
+estimated across eligible cells. Use \code{setting = list(power = 1.5)}
+to raise these distances to a different power. Large rasters are read in
+two passes. The first stores one temporary column per continuous layer
+for the covariance calculation. Allow about 8 bytes per complete cell per
+continuous layer in the \pkg{terra} temporary directory. Columns are
+processed in groups to preserve the same cell order for each covariance.
+The second pass computes weights in raster cell order. Memory still
+needs to accommodate at least two columns of complete observations and,
+separately, cell numbers, weights and R's weighted sampler. The covariance
+uses all complete cells.
+
+By default, \code{eRandom} uses k-means with \code{setting = list(nclass = 5)}.
+It divides the sample equally among the available classes and randomly assigns
+the remaining records to different classes. Both raster types sample distinct
+cells by default. If a class contains too few cells for its quota, the
+remaining draws go to classes with spare capacity. Use
+\code{setting = list(replace = TRUE)} to sample with replacement within
+undersized classes instead. This can give individual cells more influence.
+
+For weighted sampling, only cells with finite positive weights and complete
+predictors are eligible. Without replacement, if fewer cells qualify than
+requested in \code{eRandom}, weighted sampling or \code{gRandom} with
+\code{remove = TRUE}, the sample size is reduced with a warning.
+A request with no eligible cells in these cases gives an error.
+
+With \code{gRandom}, use \code{remove = TRUE} to exclude the predictor
+cells containing points in \code{sp}. Supply presence points only. Repeated
+points in a cell exclude it once. Spatial points with a known CRS are
+transformed to the predictor CRS when necessary. In this mode a bias layer
+must use the same CRS as the predictors. Weights are read at predictor cell
+centres. For example, on a complete 100-cell grid with six occupied cells,
+requesting 96 draws gives 94 distinct cells and a warning.
+\code{setting = list(remove = TRUE)} is also accepted.
+Conflicting values in \code{setting} and \code{remove} give an error.
 }
 
 \value{
@@ -80,6 +124,9 @@ b1 <- background(x = r, n = 20, method = 'gRandom') # you may specify the bias f
 
 head(b1) # background records generated using gRandom method
 
+# Exclude all predictor cells containing one or more presence points
+b1a <- background(r, 20, 'gRandom', sp = po, remove = TRUE)
+
 b2 <- background(x = r, n = 20, method = 'eRandom')
 
 head(b2) # background records generated using eRandom method
@@ -88,7 +135,7 @@ b3 <- background(x = r, n = 20, method = 'eDist', sp = po)
 
 head(b3) # background records generated using eDist method
 
-b4 <- background(x = r, n = 20, method = 'gDist')
+b4 <- background(x = r, n = 20, method = 'gDist', sp = po)
 
 head(b4) # background records generated using gDist method
 

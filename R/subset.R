@@ -1,8 +1,20 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  Feb. 2015
-# Last update: Jan. 2024
-# Version 1.6
+# Last update: Dec. 2026
+# Version 1.10
 # Licence GPL v3
+
+# Record IDs are preserved by both selection and deletion. Keep the
+# distinction between sampled background and observed zeroes as well.
+.subsetBackground <- function(sp,training) {
+  bg <- attr(sp,'backgroundIDs',exact=TRUE)
+  if (!is.null(bg)) {
+    attr(sp,'backgroundIDs') <- bg[bg %in% sp@background]
+    mixed <- any(sp@background %in% setdiff(training,bg))
+    attr(sp,'mixedBackground') <- if (mixed) TRUE else NULL
+  }
+  sp
+}
 
 .deleteRecords <- function(x,id) {
   species <- .getSpeciesRecords(x,id)
@@ -22,13 +34,15 @@
         x@species[[sp]]@type <- 'Presence-Only'
         x@species[[sp]]@absence <- NULL
       } 
-    } else if (x@species[[sp]]@type == 'Presence-Only') {
+    } else if (x@species[[sp]]@type %in% c('Presence-Only','Presence-Background')) {
       w <- which(x@species[[sp]]@presence %in% id)
       if (length(w) > 0) x@species[[sp]]@presence <- x@species[[sp]]@presence[-w]
       if (length(x@species[[sp]]@presence) == 0) {
-        x@species[[sp]]@type <- ''
         x@species[[sp]]@presence <- NULL
-        if (is.null(x@species[[sp]]@background)) warning('no records remained!')
+        if (is.null(x@species[[sp]]@background)) {
+          x@species[[sp]]@type <- ''
+          warning('no records remained!')
+        }
       }
     } else if (x@species[[sp]]@type %in% c('Abundance','Abundance-constant!')) {
       w <- which(x@species[[sp]]@abundance$rID %in% id)
@@ -36,6 +50,14 @@
       if (nrow(x@species[[sp]]@abundance) == 0) {
         x@species[[sp]]@type <- ''
         x@species[[sp]]@abundance <- NULL
+        warning('no records remained!')
+      }
+    } else if (!is.null(.getNumericalRecords(x@species[[sp]]))) {
+      w <- which(x@species[[sp]]@numerical$rID %in% id)
+      if (length(w) > 0) x@species[[sp]]@numerical <- x@species[[sp]]@numerical[-w,,drop=FALSE]
+      if (nrow(x@species[[sp]]@numerical) == 0) {
+        x@species[[sp]]@type <- ''
+        x@species[[sp]]@numerical <- NULL
         warning('no records remained!')
       }
     } else if (x@species[[sp]]@type == 'Absence-Only!') {
@@ -63,6 +85,7 @@
         x@species[[sp]]@background <- NULL
       }
     }
+    x@species[[sp]] <- .subsetBackground(x@species[[sp]],x@groups$training@indices$train)
   }
   #----
   w <- which(x@features$rID %in% id)
@@ -86,7 +109,7 @@
     }
     if (!is.null(x@info@coords)) {
       w <- which(x@info@coords[,1] %in% id)
-      if (length(w) > 0) x@info@coords <- x@info@coords[-w,]
+      if (length(w) > 0) x@info@coords <- x@info@coords[-w,,drop=FALSE]
       if (nrow(x@info@coords) == 0) x@info@coords <- NULL
     }
   }
@@ -121,7 +144,7 @@
       if (length(w) > 0) x@species[[sp]]@absence <- x@species[[sp]]@absence[w]
       else x@species[[sp]]@absence <- NULL
       
-    } else if (x@species[[sp]]@type == 'Presence-Only') {
+    } else if (x@species[[sp]]@type %in% c('Presence-Only','Presence-Background')) {
       w <- which(x@species[[sp]]@presence %in% id)
       if (length(w) > 0) x@species[[sp]]@presence <- x@species[[sp]]@presence[w]
       else x@species[[sp]]@presence <- NULL
@@ -129,9 +152,12 @@
     } else if (x@species[[sp]]@type %in% c('Abundance','Abundance-constant!')) {
       w <- which(x@species[[sp]]@abundance$rID %in% id)
       if (length(w) > 0) x@species[[sp]]@abundance <- x@species[[sp]]@abundance[w,]
+    } else if (!is.null(.getNumericalRecords(x@species[[sp]]))) {
+      w <- which(x@species[[sp]]@numerical$rID %in% id)
+      x@species[[sp]]@numerical <- x@species[[sp]]@numerical[w,,drop=FALSE]
     } else if (x@species[[sp]]@type == 'Absence-Only!') {
       w <- which(x@species[[sp]]@absence %in% id)
-      if (length(w) > 0) x@species[[sp]]@absence <- x@species[[sp]]@presence[w]
+      if (length(w) > 0) x@species[[sp]]@absence <- x@species[[sp]]@absence[w]
       else x@species[[sp]]@absence <- NULL
     } else if (x@species[[sp]]@type == 'Multinomial') {
       w <- which(x@species[[sp]]@Multinomial$rID %in% id)
@@ -144,6 +170,7 @@
       if (length(w) > 0) x@species[[sp]]@background <- x@species[[sp]]@background[w]
       else x@species[[sp]]@background <- NULL
     }
+    x@species[[sp]] <- .subsetBackground(x@species[[sp]],x@groups$training@indices$train)
   }
   #----
   w <- which(x@features$rID %in% id)
@@ -163,7 +190,7 @@
     }
     if (!is.null(x@info@coords)) {
       w <- which(x@info@coords[,1] %in% id)
-      if (length(w) > 0) x@info@coords <- x@info@coords[w,]
+      if (length(w) > 0) x@info@coords <- x@info@coords[w,,drop=FALSE]
       else x@info@coords <- NULL
     }
   }
@@ -188,7 +215,7 @@
   f <- NULL
   if (length(id) > 0) {
     f <- .getSdmDataFrame(x,ind = id)
-    if (!is.null(x@info) && !is.null(x@info@coords)) f <- cbind(f,data.frame(x@info@coords[match(id,x@info@coords[,1]),2:3]))
+    if (!is.null(x@info) && !is.null(x@info@coords)) f <- cbind(f,data.frame(x@info@coords[match(id,x@info@coords[,1]),2:3,drop=FALSE]))
     if (!is.null(x@info) && !is.null(x@info@time)) f <- cbind(f,x@info@time[match(id,x@info@time[,1]),2:ncol(x@info@time),drop=FALSE])
     if (!is.null(x@info) && !is.null(x@info@info)) f <- cbind(f,x@info@info[match(id,x@info@info[,1]),2:ncol(x@info@info),drop=FALSE])
   }
@@ -220,9 +247,10 @@ setMethod("[[", c("sdmModels"),
             for (s in sp) {
               mj <- mi[which(mi[,2] == s),]
               m <- as.character(unique(mj[,3]))
-              r <- unique(mj[,5])
-              if (!is.na(r)) {
-                for (ri in seq_along(r)) mi[mi[,2] == s & mi[,5] == r[ri],10] <- ri
+              smo@recordIDs[[s]] <- x@recordIDs[[s]]
+              r <- unique(mj$replicationID[!is.na(mj$replicationID)])
+              if (length(r)) {
+                mi$newRID[mi$species == s] <- match(mj$replicationID,r)
                 smo@replicates[[s]] <- x@replicates[[s]][r]
               }
               
@@ -244,11 +272,11 @@ setMethod("[[", c("sdmModels"),
               }
             }
             
-            if (!is.na(r)) mi[,5] <- mi[,10]
+            mi$replicationID <- mi$newRID
             if (drop) mi[,1] <- mi[,11]
             
             smo@run.info <- mi[,1:9]
-            smo
+            .newDiagnostics(smo)
           }
 )
 

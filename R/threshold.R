@@ -1,7 +1,7 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  October 2024
-# last update: December 2024
-# Version 1.1
+# last update: Dec. 2026
+# Version 1.2
 # Licence GPL v3
 #-----------------
 
@@ -32,8 +32,10 @@ setMethod('getThreshold', signature(x='sdmModels',id='numeric'),
             }
             #-------
             
-            th <- getEvaluation(x,id=id,stat = 'threshold',opt=opt)[,2]
-            th
+            args <- list(...)
+            ev <- getEvaluation(x,id=id,stat='threshold',opt=opt,wtest=args$wtest)
+            if (is.null(ev) || !'threshold' %in% names(ev)) stop('No classification threshold is available.')
+            ev$threshold
           }
 )
 #-----
@@ -52,7 +54,7 @@ setMethod('getThreshold', signature(x='sdmModels',id='character'),
             
             n <- x@data@species.names
             
-            if (length(n) > 1) {
+            if (length(n) > 1 || !is.null(species)) {
               if (is.null(species)) {
                 warning('multiple species are available in the model and the species is not specified in the "species" argument. The first species is considered!')
                 n <- n[1]
@@ -60,7 +62,7 @@ setMethod('getThreshold', signature(x='sdmModels',id='character'),
                 if (length(species) > 1) stop('only one species should be specified in the "species" argument!')
                 else {
                   if (is.numeric(species)) {
-                    if (length(n) < species) stop('The specified species is not available (species argument)!')
+                    if (!is.finite(species) || !species %in% seq_along(n)) stop('The specified species is not available (species argument)!')
                     else n <- n[species]
                   } else if (is.character(species)) {
                     w <- which(n == species)
@@ -73,23 +75,11 @@ setMethod('getThreshold', signature(x='sdmModels',id='character'),
             #---------
             if (!x@data@species[[n]]@type %in% c("Presence-Background","Presence-Absence")) stop('species data type is not Presence-Absence or Presence-Background!')
             
-            en <- as.data.frame(x@data,sp=n)
-            
-            obs <- en[,n]
-            
-            en <- ensemble(x, en,...)
-            if (length(x@data@species.names) > 1) {
-              w <- which(grepl(n,colnames(en)))
-              if (length(w) == 1) en <- en[,w]
-              else {
-                w <- which(x@data@species.names == n)
-                en <- en[,w]
-              }
-            } else en <- en[,1]
-            
-            e <- evaluates(obs,en)
-            
-            
+            # Use the same species, model selection and partition as evaluates().
+            args <- list(...)
+            if (is.null(args$wtest)) args$wtest <- 'training'
+            if (length(args$wtest)!=1L) stop('Select one partition for the ensemble threshold.')
+            e <- do.call(evaluates,c(list(x=x,species=n),args))
             e@threshold_based$threshold[opt]
           }
 )

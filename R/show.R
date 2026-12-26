@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
-# Date (last update):  Sep. 2025
-# Version 2.9
+# Date (last update):  Dec. 2026
+# Version 3.5
 # Licence GPL v3
 
 setMethod ('show' , 'sdmdata',
@@ -36,38 +36,62 @@ setMethod ('show' , 'sdmdata',
 #-----------
 setMethod ('show' , '.sdmCorSetting',
            function (object) {
-             cv.n <- 1
-             r.n <- 1
+             cv.n <- object@cv.folds
              r <- 1
              
              cat('class                                 :' , class(object), '\n')
              cat('========================================================','\n')
              cat('modelling methods                     : ' , paste(object@methods,collapse=', '), '\n')
              sn <- object@sdmFormula@vars@species
+             cat('response distributions                : ' , paste(paste(sn,object@distribution[sn],sep='='),collapse=', '), '\n')
              vn <- object@sdmFormula@vars@names
              vn <- .excludeVector(vn,sn)
              cat('species names                         : ' , if (length(sn) > 4) paste0(paste(c(sn[1:4],'...'),collapse=', '),' (',length(sn),' species)') else paste(sn,collapse=', '), '\n')
              cat('predictor names                       : ' , if (length(vn) > 4) paste0(paste(c(vn[1:4],'...'),collapse=', '),' (',length(vn),' variables)') else paste(vn,collapse=', '), '\n')
              #cat('feature types                         : ' , paste(unique(unlist(lapply(object@featureFrame@feature.types,function(x) x@type))),collapse=', '), '\n')
              if (!is.null(object@replicate)) {
-               r.n <- length(object@replicate)
                r <- object@n.replicates
                cat('replicate.methods (data partitioning) : ' , paste(object@replicate,collapse=','), '\n')
-               if ('subsampleing' %in% object@replicate)
+               if ('subsampling' %in% object@replicate)
                  cat('test percentage                       : ' , object@test.percentage, '\n')
                cat('number of replicates (each method)    : ' , r, '\n')
-               if ("cross-validation" %in% object@replicate) {
-                 cat('n.folds in cross-validation           : ' ,object@cv.folds , '\n')
+               if ("cross_validation" %in% object@replicate) {
+                 fixed <- length(cv.n) > 1L
+                 if (fixed) cv.n <- length(unique(cv.n))
+                 cat('n.folds in cross-validation           : ' ,cv.n,if (fixed) '(user-defined)', '\n')
                }
              }
-             n <- r * (r.n-1+object@cv.folds)
+             if (!is.null(object@replicate)) {
+               n <- r * sum(ifelse(object@replicate == 'cross_validation',cv.n,1))
+             } else n <- 1
              cat('------------------------------------------\n')
-             cat('number of runs                        : ' , paste(n,' for each model, ',n*length(object@methods),' in total... (per species)' ,sep=''), '\n')
+             cat('number of runs per compatible model   : ' , n, '\n')
              
            }
 )
 #---------------------
 
+.showPCA <- function(object,mi) {
+  f <- object@setting@featureFrame
+  terms <- object@setting@sdmFormula@data.terms
+  if (is.null(attr(f@transformers,'pca',exact=TRUE)) &&
+      !any(vapply(terms,is,logical(1),'.pcaSetting'))) return(invisible(NULL))
+  info <- .pcaInfo(object,mi)
+  if (!any(info$pca)) return(invisible(NULL))
+  z <- info[info$pca,,drop=FALSE]
+  cat('predictor transformation              :  PCA\n')
+  if (any(!is.na(z$pcaVariables))) {
+    cat('PCA inputs                            : ',paste(unique(z$pcaVariables[!is.na(z$pcaVariables)]),collapse=' | '),'\n')
+    cat('PCA preprocessing                     : ',paste(unique(z$pcaScale[!is.na(z$pcaScale)]),collapse=' | '),'\n')
+  }
+  cat('components used in training           : ',paste(unique(z$pcaComponents),collapse=' | '),'\n')
+  if (any(is.finite(z$pcaVariance))) {
+    v <- unique(round(100*range(z$pcaVariance,na.rm=TRUE),2))
+    cat('PCA variance retained (%)             : ',paste(v,collapse=' to '),'\n')
+  }
+  cat('PCA details by model                  :  getModelInfo(x, pca=TRUE)\n')
+}
+#-------
 setMethod ('show' , 'sdmModels',
            function (object) {
              if (!.sdmOptions$getOption('sdmLoaded')) .addMethods()
@@ -83,6 +107,7 @@ setMethod ('show' , 'sdmModels',
              cat('number of modelling methods           : ' , length(mo), '\n')
              cat('names of modelling methods            : ' , paste(mo,collapse=', '), '\n')
              
+             .showPCA(object,mi)
              if (!is.na(mi[1,4])) {
                r.n <- length(unique(mi$replication))
                n <- length(object@replicates[[1]])
@@ -105,7 +130,7 @@ setMethod ('show' , 'sdmModels',
                  w1 <- mi$species == sp[i]
                  w2 <- mi$method == x
                  w <- mi$success[w1 & w2]
-                 o[i] <- (length(which(w))/length(w))*100
+                 if (length(w)) o[i] <- (length(which(w))/length(w))*100
                }
                o
              }
@@ -146,26 +171,22 @@ setMethod ('show' , 'sdmModels',
                
                cat(paste(mo[i],paste(rep(' ',lb - length(unlist(strsplit(mo[i],'')))),collapse=''),' : ',paste(rep(' ',3),collapse=''),a4,sep='')  , '  %\n')
              }
-             #wtest <- colnames(mi)[9:7][which(as.matrix(mi[1,c(9,8,7)]))[1]]
-             wtest <- colnames(mi)[9:7][which(apply(mi[,c(9,8,7)],2,any))[1]]
-             
+             groups <- c('training','test.dep','test.indep')
+             available <- mi$success & rowSums(mi[,groups],na.rm=TRUE)>0
              cat('\n###################################################################\n')
-             if (n > 1) {
-               if (wtest == 'test.dep')
-                 cat('model Mean performance (per species), using test dataset (generated using partitioning):\n')
-               else if (wtest == 'test.indep')
-                 cat('model Mean performance (per species), using independent test dataset:\n')
-               else
-                 cat('model Mean performance (per species), using training test dataset:\n')
-             } else {
-               if (wtest == 'test.dep')
-                 cat('model performance (per species), using test dataset (generated using partitioning):\n')
-               else if (wtest == 'test.indep')
-                 cat('model performance (per species), using independent test dataset:\n')
-               else
-                 cat('model performance (per species), using training test dataset:\n')
-             } 
-             
+             if (!any(available,na.rm=TRUE)) {
+               cat('No evaluation available. Check model success and error logs.\n')
+               return(invisible(NULL))
+             }
+             if (any(!available,na.rm=TRUE)) cat('Model IDs without evaluations:',paste(mi$modelID[which(!available)],collapse=', '),'\n')
+             mi <- mi[which(available),,drop=FALSE]
+             partitions <- unique(.evaluationPartition(mi))
+             label <- if (length(partitions)>1L) 'available datasets per model' else
+               switch(partitions,training='training dataset',test.dep='test dataset (generated using partitioning)',
+                      test.indep='independent test dataset')
+             cat(if (n>1) 'model Mean performance' else 'model performance',
+                 ' (per species), using ',label,':\n',sep='')
+
              cat('-------------------------------------------------------------------------------\n')
              p <- function(x,sp,s1=c('AUC','COR','Deviance'),s2='TSS') {
                a <- c()
@@ -194,43 +215,35 @@ setMethod ('show' , 'sdmModels',
                paste(b,collapse='|     ')
              }
              
-             if (object@setting@distribution[1] == 'binomial') {
-               if (object@data@species[[1]]@type == 'Presence-Background') .s1 <- c('AUC','cBoyce','TSS','COR')
-               else .s1 <- c('AUC','COR','TSS','Deviance')
-               
-               for (spp in sp) {
-                 
-                 cat('\n ## species   : ',spp,'\n')
-                 cat('=========================\n\n')
-                 # if (lb > 10) cat(paste('methods',paste(rep(' ',(lb/3+1)),collapse=''),' : ',paste(rep(' ',lb/3),collapse=''),sep='')  , paste(.s1,collapse='     |     '), '\n')
-                 # else cat(paste('methods',paste(rep(' ',3),collapse=''),' : ',paste(rep(' ',3),collapse=''),sep='')  , paste(.s1,collapse='     |     '), '\n')
-                 
-                 if (lb > 10) cat(paste('methods',paste(rep(' ',(lb/3+1)),collapse=''),' : ',paste(rep(' ',lb/3),collapse=''),sep='')  , .pasteCollapse(.s1,sep='|',space = 11), '\n')
-                 else cat(paste('methods',paste(rep(' ',3),collapse=''),' : ',paste(rep(' ',3),collapse=''),sep='')  , .pasteCollapse(.s1,sep='|',space = 11), '\n')
-                 
-                 
-                 cat('-------------------------------------------------------------------------\n')
-                 for (i in seq_along(mo)) {
-                   cat(paste(mo[i],paste(rep(' ',lb - length(unlist(strsplit(mo[i],'')))),collapse=''),' : ',paste(rep(' ',3),collapse=''),sep='')  , p(mo[i],spp,s1 = .s1[-3]), '\n')
-                 }
+             for (spp in sp) {
+               if (object@setting@distribution[[spp]] == 'binomial') {
+                 if (object@data@species[[spp]]@type == 'Presence-Background') .s1 <- c('AUC','cBoyce','TSS','COR')
+                 else .s1 <- c('AUC','COR','TSS','Deviance')
+                 .s2 <- 'TSS'
+               } else {
+                 .s1 <- c('RMSE','COR','MAE','Deviance')
+                 .s2 <- NULL
                }
-             } else {
-               for (spp in sp) {
-                 
-                 cat('\n ## species   : ',spp,'\n')
-                 cat('=========================\n\n')
-                 # if (lb > 10) cat(paste('methods',paste(rep(' ',(lb/3+1)),collapse=''),' : ',paste(rep(' ',lb/3),collapse=''),sep='')  , paste(c('RMSE','COR','MAE','Deviance'),collapse='     |     '), '\n')
-                 # else cat(paste('methods',paste(rep(' ',3),collapse=''),' : ',paste(rep(' ',3),collapse=''),sep='')  , paste(c('RMSE','COR','MAE','Deviance'),collapse='     |     '), '\n')
-                 
-                 if (lb > 10) cat(paste('methods',paste(rep(' ',(lb/3+1)),collapse=''),' : ',paste(rep(' ',lb/3),collapse=''),sep='')  , .pasteCollapse(c('RMSE','COR','MAE','Deviance'),sep='|',space=11), '\n')
-                 else cat(paste('methods',paste(rep(' ',3),collapse=''),' : ',paste(rep(' ',3),collapse=''),sep='')  , .pasteCollapse(c('RMSE','COR','MAE','Deviance'),sep='|',space=11), '\n')
-                 cat('-------------------------------------------------------------------------\n')
-                 for (i in seq_along(mo)) {
-                   cat(paste(mo[i],paste(rep(' ',lb - length(unlist(strsplit(mo[i],'')))),collapse=''),' : ',paste(rep(' ',3),collapse=''),sep='')  , p(mo[i],spp,s1=c('RMSE','COR','MAE','Deviance'),s2=NULL), '\n')
+               cat('\n ## species   : ',spp,'\n')
+               cat('=========================\n\n')
+               if (lb > 10) cat(paste('methods',paste(rep(' ',(lb/3+1)),collapse=''),' : ',paste(rep(' ',lb/3),collapse=''),sep='')  , .pasteCollapse(.s1,sep='|',space = 11), '\n')
+               else cat(paste('methods',paste(rep(' ',3),collapse=''),' : ',paste(rep(' ',3),collapse=''),sep='')  , .pasteCollapse(.s1,sep='|',space = 11), '\n')
+               cat('-------------------------------------------------------------------------\n')
+               if (!is.null(.s2)) .s1 <- .s1[-3]
+               for (i in which(mo %in% mi$method[mi$species == spp])) {
+                 cat(paste(mo[i],paste(rep(' ',lb - length(unlist(strsplit(mo[i],'')))),collapse=''),' : ',paste(rep(' ',3),collapse=''),sep='')  , p(mo[i],spp,s1=.s1,s2=.s2), '\n')
+               }
+               if (object@setting@distribution[[spp]]=='poisson') {
+                 ids <- mi$modelID[mi$success & mi$species==spp]
+                 if (length(ids)) {
+                   ev <- ._getPerformance(object,ids,s1='Deviance',s2=NULL)
+                   bad <- names(ev)[vapply(ev,function(z) !isTRUE(is.finite(z$Deviance)),logical(1))]
+                   if (length(bad)) cat('Check Poisson deviance for model IDs ',paste(bad,collapse=', '),
+                     '. Inspect observed counts and predicted means.\n',sep='')
                  }
                }
              }
-             
+
            }
 )
 
@@ -240,10 +253,14 @@ setMethod ('show' , '.varImportanceList',
            function (object) {
              cat('Relative Variable Importance List \n')
              cat('=============================================================','\n')
-             cat('method              : Permutation based on two metrics (Pearson Correlation and AUC)\n')
+             auc <- 'AUCtest' %in% names(object@varImportanceMean)
+             if (auc) cat('method              : Permutation based on two metrics (Pearson Correlation and AUC)\n')
+             else cat('method              : Permutation based on Pearson correlation\n')
              cat('number of variables : ' , length(object@variables), '\n')
              cat('variable names      : ' , if (length(object@variables) > 3) paste(c(object@variables,'...'),collapse=', ') else paste(object@variables,collapse=', '), '\n')
              cat('number of models    : ' , length(object@varImportanceList), '\n')
+             if (length(attr(object,'partition'))) cat('data                : ',paste(attr(object,'partition'),collapse=', '),'\n')
+             if (length(attr(object,'interval'))) cat('brackets            : ',attr(object,'interval'),'\n')
              cat('=============================================================','\n')
              cat('Summary of relative variable importance \n')
              cat('----------------------------------------------','\n')
@@ -253,21 +270,25 @@ setMethod ('show' , '.varImportanceList',
                .ns <- unlist(strsplit(n,''))
                w <- which(object@varImportanceMean$corTest$variables == n)
                v <- round(object@varImportanceMean$corTest$corTest[w]*50)
+               if (!is.finite(v)) {
+                 cat(n,'  NA\n')
+                 next
+               }
                ci1 <- round(object@varImportanceMean$corTest$lower[w]*50)
                ci2 <- round(object@varImportanceMean$corTest$upper[w]*50)
                vp <- round(object@varImportanceMean$corTest$corTest[w]*100,1)
                
                if (length(.ns) >= 20) {
                  xx <- c(.ns[1:20],': ',rep('*',v))
-                 xx[21+ci1] <- '['
-                 xx[21+ci2] <- ']'
+                 if (is.finite(ci1)) xx[21+max(0,ci1)] <- '['
+                 if (is.finite(ci2)) xx[21+ci2] <- ']'
                  if (any(is.na(xx))) xx[is.na(xx)] <- '-'
                  xx <- c(xx,' (',vp,' %)')
                  cat(paste(xx,collapse=''),'\n')
                } else {
                  xx <- c(.ns,rep(' ',20 - length(.ns)), ': ',rep('*',v))
-                 xx[21+ci1] <- '['
-                 xx[21+ci2] <- ']'
+                 if (is.finite(ci1)) xx[21+max(0,ci1)] <- '['
+                 if (is.finite(ci2)) xx[21+ci2] <- ']'
                  if (any(is.na(xx))) xx[is.na(xx)] <- '-'
                  xx <- c(xx,' (',vp,' %)')
                  cat(paste(xx,collapse=''),'\n')
@@ -275,27 +296,32 @@ setMethod ('show' , '.varImportanceList',
              }
              
              cat('=============================================================','\n')
+             if (!auc) return(invisible(NULL))
              cat('Based on AUC metric: \n')
              cat('----------------------------------------------','\n')
              for (n in object@variables) {
                .ns <- unlist(strsplit(n,''))
                w <- which(object@varImportanceMean$AUCtest$variables == n)
                v <- round(object@varImportanceMean$AUCtest$AUCtest[w]*50)
+               if (!is.finite(v)) {
+                 cat(n,'  NA\n')
+                 next
+               }
                ci1 <- round(object@varImportanceMean$AUCtest$lower[w]*50)
                ci2 <- round(object@varImportanceMean$AUCtest$upper[w]*50)
                vp <- round(object@varImportanceMean$AUCtest$AUCtest[w]*100,1)
                
                if (length(.ns) >= 20) {
                  xx <- c(.ns[1:20],': ',rep('*',v))
-                 xx[21+ci1] <- '['
-                 xx[21+ci2] <- ']'
+                 if (is.finite(ci1)) xx[21+max(0,ci1)] <- '['
+                 if (is.finite(ci2)) xx[21+ci2] <- ']'
                  if (any(is.na(xx))) xx[is.na(xx)] <- '-'
                  xx <- c(xx,' (',vp,' %)')
                  cat(paste(xx,collapse=''),'\n')
                } else {
                  xx <- c(.ns,rep(' ',20 - length(.ns)), ': ',rep('*',v))
-                 xx[21+ci1] <- '['
-                 xx[21+ci2] <- ']'
+                 if (is.finite(ci1)) xx[21+max(0,ci1)] <- '['
+                 if (is.finite(ci2)) xx[21+ci2] <- ']'
                  if (any(is.na(xx))) xx[is.na(xx)] <- '-'
                  xx <- c(xx,' (',vp,' %)')
                  cat(paste(xx,collapse=''),'\n')
@@ -311,7 +337,11 @@ setMethod ('show' , '.varImportance',
            function (object) {
              cat('Relative Variable Importance \n')
              cat('=============================================================','\n')
-             cat('method              : Permutation based on two metrics (Pearson Correlation and AUC)\n')
+             if (length(attr(object,'partition'))) cat('data                : ',attr(object,'partition'),'\n')
+             if (length(attr(object,'n.records'))) cat('number of records   : ',attr(object,'n.records'),'\n')
+             auc <- 'AUCtest' %in% names(object@varImportance)
+             if (auc) cat('method              : Permutation based on two metrics (Pearson Correlation and AUC)\n')
+             else cat('method              : Permutation based on Pearson correlation\n')
              cat('number of variables : ' , length(object@variables), '\n')
              cat('variable names      : ' , if (length(object@variables) > 3) paste(c(object@variables,'...'),collapse=', ') else paste(object@variables,collapse=', '), '\n')
              cat('=============================================================','\n')
@@ -323,6 +353,10 @@ setMethod ('show' , '.varImportance',
                .ns <- unlist(strsplit(n,''))
                w <- which(object@varImportance$variables == n)
                v <- round(object@varImportance$corTest[w]*50)
+               if (!is.finite(v)) {
+                 cat(n,'  NA\n')
+                 next
+               }
                vp <- round(object@varImportance$corTest[w]*100,1)
                
                if (length(.ns) >= 20) {
@@ -337,12 +371,17 @@ setMethod ('show' , '.varImportance',
              }
              
              cat('=============================================================','\n')
+             if (!auc) return(invisible(NULL))
              cat('Based on AUC metric: \n')
              cat('----------------------------------------------','\n')
              for (n in object@variables) {
                .ns <- unlist(strsplit(n,''))
                w <- which(object@varImportance$variables == n)
                v <- round(object@varImportance$AUCtest[w]*50)
+               if (!is.finite(v)) {
+                 cat(n,'  NA\n')
+                 next
+               }
                vp <- round(object@varImportance$AUCtest[w]*100,1)
                
                if (length(.ns) >= 20) {
@@ -365,10 +404,12 @@ setMethod ('show' , '.pcaObject',
            function ( object ) {
              cat('class                                 :' , class(object), '\n')
              cat('===========================================================','\n')
-             cat('number of components                  : ' , ncol(object@pcaObject$scores) , '\n')
+             cat('number of components                  : ' , length(object@pcaObject$sdev) , '\n')
              .vi <- object@pcaObject$sdev * object@pcaObject$sdev
              .vi <- .vi / sum(.vi)
-             names(.vi) <- colnames(object@pcaObject$scores)
+             names(.vi) <- colnames(object@pcaObject$loadings)
+             cat('scaled                                : ',object@scaled,'\n')
+             cat('complete observations                 : ',object@pcaObject$n.obs,'\n')
              
              .load <- object@pcaObject$loadings
              

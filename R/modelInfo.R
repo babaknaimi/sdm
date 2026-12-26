@@ -1,7 +1,7 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date:  June 2018
-# Last update:  Dec. 2020
-# Version 1.2
+# Last update:  Dec. 2026
+# Version 1.6
 # Licence GPL v3
 
 .getModel.info <- function(x,w=NULL,species=NULL,method=NULL,replication=NULL,run=NULL) {
@@ -26,20 +26,12 @@
       }
     }
     
-    if (!is.null(run)) {
-      if (!is.null(run)) {
-        if (length(x@replicates) != 0) {
-          r <- unlist(lapply(x@replicates[[1]],function(x) x$method))
-          ru <- unique(r)
-          names(ru) <- ru
-          rID <- lapply(ru,function(x) which(r == x))
-          w4 <- c()
-          for (i in 1:length(rID)) {
-            w4 <- c(w4,rID[[i]][c(1:length(rID[[i]])) %in% run])
-          }
-          
-          w4 <- x@run.info[,5] %in% w4
-        }
+    if (!is.null(run) && length(x@replicates)) {
+      w4 <- rep(FALSE,nrow(x@run.info))
+      for (sp in names(x@replicates)) {
+        r <- vapply(x@replicates[[sp]],function(z) z$method,character(1))
+        id <- unlist(lapply(split(seq_along(r),r),function(z) z[seq_along(z) %in% run]))
+        w4 <- w4 | (x@run.info$species == sp & x@run.info$replicationID %in% id)
       }
     }
     x@run.info[w1 & w2 & w3 & w4,]
@@ -65,7 +57,7 @@
         warning('only the first species is considered!')
       }
       if (is.numeric(species)) {
-        if (length(u) <= species) species <- u[species]
+        if (species %in% seq_along(u)) species <- u[species]
         else stop('The specified species is not recognised!')
       } else {
         species <- .pmatch(species,u)
@@ -96,6 +88,42 @@
 }
 #---------
 
+# The frame on an individual fit takes precedence over the shared one.
+# Its projection can retain a different number of components in each fold.
+.pcaInfo <- function(x,mi) {
+  count <- nrow(mi)
+  mi$pca <- rep(FALSE,count)
+  mi$pcaVariables <- rep(NA_character_,count)
+  mi$pcaComponents <- rep(NA_character_,count)
+  mi$pcaScale <- rep(NA_character_,count)
+  mi$pcaVariance <- rep(NA_real_,count)
+  terms <- x@setting@sdmFormula@data.terms
+  legacy <- any(vapply(terms,is,logical(1),'.pcaSetting'))
+  for (i in which(mi$success)) {
+    m <- x@models[[as.character(mi$species[i])]][[as.character(mi$method[i])]][[as.character(mi$modelID[i])]]
+    ff <- attr(m,'featureFrame',exact=TRUE)
+    if (is.null(ff)) ff <- x@setting@featureFrame
+    z <- attr(ff@transformers,'pca',exact=TRUE)
+    if (is.null(z)) {
+      # Older fits can have a PCA term without saved variance fractions.
+      if (legacy && !is.null(ff@transformers)) {
+        nm <- grep('^PC[0-9]+$',ff@numeric$names,value=TRUE)
+        if (length(nm)) {
+          mi$pca[i] <- TRUE
+          mi$pcaComponents[i] <- paste(nm,collapse=', ')
+        }
+      }
+    } else {
+      mi$pca[i] <- TRUE
+      mi$pcaVariables[i] <- paste(z$variables,collapse=', ')
+      mi$pcaComponents[i] <- paste(z$components,collapse=', ')
+      mi$pcaScale[i] <- z$scale
+      mi$pcaVariance[i] <- z$variance
+    }
+  }
+  mi
+}
+#---------
 if (!isGeneric("getModelInfo")) {
   setGeneric("getModelInfo", function(x,...)
     standardGeneric("getModelInfo"))
@@ -103,9 +131,11 @@ if (!isGeneric("getModelInfo")) {
 
 
 setMethod('getModelInfo', signature(x='sdmModels'), 
-          function(x,id,...) {
+          function(x,id,...,pca=FALSE) {
             if (missing(id)) id <- NULL
-            .getModel.info(x,id,...)
+            mi <- .getModel.info(x,id,...)
+            if (isTRUE(pca)) return(.pcaInfo(x,mi))
+            mi
             
           }
 )
@@ -169,7 +199,63 @@ setMethod('getModelObject', signature(x='sdmModels'),
             
             if (!mi$success) stop('The specified model was not successfully fitted, so the model object does not exist...!')
             
-            x@models[[mi$species]][[mi$method]][[as.character(mi$modelID)]]@object
+            # A subset may retain unused factor levels in the run table.
+            sp <- as.character(mi$species)
+            mo <- as.character(mi$method)
+            .modelObject(x@models[[sp]][[mo]][[as.character(mi$modelID)]])
             
           }
 )
+
+# A disk-backed fit keeps its scores and transformations with the model.
+# Only the fitted object itself needs to be retrieved for projection.
+.modelObject <- function(model) {
+  ref <- model@object
+  if (!inherits(ref,'.sdmDiskModel')) return(ref)
+  item <- if (file.exists(ref$file)) try(readRDS(ref$file),silent=TRUE)
+  if (inherits(item,'try-error') || !is.list(item) || !identical(item[['key']],ref$key) ||
+      is.null(item[['fit']]))
+    stop('Cannot read the fitted object for model ',model@mID,' from ',ref$file,
+         '. Keep models.sdm together with its original model files.')
+  item$fit
+}
+#---------
+# Export a self-contained copy even for a subset or a combination of runs.
+.packModels <- function(x) {
+  for (sp in names(x@models)) {
+    for (m in names(x@models[[sp]])) {
+      fits <- x@models[[sp]][[m]]
+      changed <- FALSE
+      for (id in names(fits)) {
+        if (inherits(fits[[id]]@object,'.sdmDiskModel')) {
+          fits[[id]]@object <- .modelObject(fits[[id]])
+          changed <- TRUE
+        }
+      }
+      if (changed) x@models[[sp]][[m]] <- fits
+    }
+  }
+  attr(x,'modelFile') <- NULL
+  x
+}
+#---------
+# Reopen the index relative to its new directory if the whole run was moved.
+.relinkModels <- function(x,filename) {
+  origin <- attr(x,'modelFile',exact=TRUE)
+  if (is.null(origin) || basename(filename)!='models.sdm') return(x)
+  path <- normalizePath(filename,mustWork=TRUE)
+  if (identical(path,origin)) return(x)
+  for (sp in names(x@models)) {
+    for (m in names(x@models[[sp]])) {
+      for (id in names(x@models[[sp]][[m]])) {
+        ref <- x@models[[sp]][[m]][[id]]@object
+        if (inherits(ref,'.sdmDiskModel') && dirname(ref$file)==dirname(origin)) {
+          ref$file <- file.path(dirname(path),basename(ref$file))
+          x@models[[sp]][[m]][[id]]@object <- ref
+        }
+      }
+    }
+  }
+  attr(x,'modelFile') <- path
+  x
+}
