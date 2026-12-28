@@ -31,7 +31,7 @@ sdmSetting(formula, data, methods, interaction.depth = 1, n = 1, replication = N
   \item{bg}{method to generate background}
   \item{bg.n}{number of background records}
   \item{var.importance}{logical, whether to calculate one pooled importance result per fit, including any independent records. For held-out importance, request the partition with \code{\link{getVarImp}}. Use \code{FALSE} to skip it.}
-  \item{response.curve}{method to calculate variable importance}
+  \item{response.curve}{logical, whether response curves should be considered}
   \item{var.selection}{logical, whether variable selection should be considered}
   \item{modelSettings}{optional named list of method settings. Use \code{fitSettings} and \code{predictSettings} to distinguish fitting and prediction arguments. Public predictions use the prediction settings stored with each fitted model.}
   \item{seed}{default is NULL, either logical, specifies whether a seed for random number generator should be considered, or a numeric to specify the exact seed number}

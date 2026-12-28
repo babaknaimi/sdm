@@ -69,9 +69,9 @@ Use the optional \code{distribution} argument to select the response distributio
 
 For \code{replication="boot"}, each replicate draws as many training rows as there are available training records for that response, with replacement. All occurrences of a repeated draw are fitted. The dependent test set contains each unselected row once. Independent test records remain separate.
 
-sdm fits multiple models and can be used to generate multiple runs (replicates) of each method through partitioning (using one or several partitioning methods including: \code{subsampling}, \code{cross-validation}, and \code{bootstrapping}.
+sdm fits multiple models and can be used to generate multiple runs (replicates) of each method through partitioning (using one or several partitioning methods including: \code{subsampling}, \code{cross-validation}, and \code{bootstrapping}).
 
-Each model is evaluated against training data, and if available, splitted data (through partitioning; called dependent test data as well, i.e., "dep.test") and/or indipendent test data ("indep.test").
+Each model is evaluated against training data, and if available, split data (through partitioning; called dependent test data as well, i.e., "test.dep") and/or independent test data ("test.indep").
 
 User should make sure that the methods are available and the required packages for them are installed before putting their names in the function, otherwise, the methods that cannot be run for any reason, are excluded by the function. It is a good practice to call \code{\link{installAll}} function (just one time when the sdm is installed), that tries to install all the packages that may be needed somewhere in the \code{sdm} package.
 
@@ -138,7 +138,7 @@ m <- sdm(formula = sp ~ b15 + NDVI, data = d, methods = c('glm', 'gam', 'gbm'))
 
 m
 
-# Example 3: fit using 5 models, and 
+# Example 2: fit using 5 models, and 
 # evaluates using 10 runs of subsampling replication taking 30 percent as test:
 
 m <- sdm(formula = sp ~ b15 + NDVI, data = d, methods = c('glm', 'gam', 'gbm', 'svm', 'rf'),
@@ -148,7 +148,7 @@ m
 
 
 # Example 3: fit using 5 models, and 
-# evaluates using 10 runs of both 5-folds cross-validation and bootsrapping replication methods
+# evaluates using 10 runs of both 5-folds cross-validation and bootstrapping replication methods
 
 m <- sdm(formula = sp ~., data = d, methods = c('gbm', 'tree', 'mars', 'mda', 'fda'),
           replication = c('cv', 'boot'), cv.folds = 5, n = 10)

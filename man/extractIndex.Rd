@@ -20,7 +20,7 @@ In \code{sdmdata}, rID is the unique ID for each record.
 
 Arguments
 \tabular{rll}{
-\tab \code{x} \tab a Raster* object \cr
+\tab \code{x} \tab an \code{sdmdata} object \cr
 \tab \code{i} \tab an index: record id (rID) in sdmdata object \cr
 \tab \code{drop} \tab  logical, if \code{TRUE}, a \code{data.frame} is returned, otherwise a \code{sdmdata} object is returned. \cr
 }
