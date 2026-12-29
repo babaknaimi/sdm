@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date (last update):  Dec. 2026
-# Version 2.3
+# Version 2.4
 # Licence GPL v3
 #--------
 
@@ -36,7 +36,7 @@
     p <- p[!p == '.tmp']
     pkgs <- c(pkgs,p)
   }
-  p <- c('shiny','raster','leaflet','usdm','mmap','ggplot2','gridExtra')
+  p <- c('shiny','raster','leaflet','usdm','mmap','ggplot2','gridExtra','bslib','GGally','corrplot')
   unique(c(pkgs,p))
 }
 #------------- 

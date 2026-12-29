@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date (last update):  Dec. 2026
-# Version 5.18
+# Version 5.19
 # Licence GPL v3
 #--------
 
@@ -905,7 +905,7 @@ setMethod('sdm', signature(formula='sdmdata',data='.sdmCorSetting',methods='ANY'
     else cl <- makePSOCKcluster(p@ncore)
   }
   if (opt$report) message('Using ',length(cl),if (!own) ' supplied' else if (fork) ' fork' else ' PSOCK',' workers.')
-  info <- .checkPool(cl,pkgs,opt)
+  info <- .checkPool(cl,pkgs,opt,own)
   if (engine=='future') {
     old <- future::plan('list')
     future::plan(future::cluster,workers=cl,persistent=TRUE,.cleanup=FALSE)

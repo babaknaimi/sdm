@@ -1,7 +1,7 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date :  Jan 2024
-# last update: Jan 2024
-# Version 1.1
+# last update: Dec. 2026
+# Version 1.2
 # Licence GPL v3
 #-------------
 
@@ -15,7 +15,7 @@ methodInfo <- list(name=c('maxNet','maxnet','mnet','mNet'),
                    tuneParams = NULL,
                    predictParams=list(object='model',newdata='sdmDataFrame'),
                    predictSettings=list(type='cloglog'),
-                   predictFunction='predict',
+                   predictFunction='.predictMaxNet',
                    #------ metadata (optional):
                    title='Model Maxent over glmnet',
                    creator='Babak Naimi',

@@ -1,6 +1,6 @@
 # Author: Babak Naimi, naimi.b@gmail.com
 # Date (last update):  Dec. 2026
-# Version 1.0
+# Version 1.1
 # Licence GPL v3
 #---------
 
@@ -18,9 +18,27 @@
 }
 #---------
 # This function must travel without relying on the worker's version of sdm.
-.workerVersions <- function(packages) {
+.workerVersions <- function(packages,controller=NULL) {
+  # PSOCK starts a clean R session. Runtime changes to .libPaths() and
+  # library(sdm,lib.loc=...) in the calling session do not travel with it.
+  local <- !is.null(controller) && !is.na(controller$host) &&
+    identical(Sys.info()[['nodename']],controller$host)
+  if (local) {
+    old <- .libPaths()
+    if (controller$restore) {
+      if ('include.site' %in% names(formals(.libPaths)))
+        on.exit(.libPaths(old,include.site=FALSE))
+      else on.exit(.libPaths(old))
+    }
+    .libPaths(c(controller$paths,old))
+  }
   vapply(packages,function(pkg) {
-    if (!requireNamespace(pkg,quietly=TRUE)) return(NA_character_)
+    # Never unload a namespace on a supplied cluster. Validate the version
+    # already running there, even when another version is first on disk.
+    if (!isNamespaceLoaded(pkg)) {
+      lib <- if (local && pkg=='sdm') controller$lib else NULL
+      if (!requireNamespace(pkg,lib.loc=lib,quietly=TRUE)) return(NA_character_)
+    }
     as.character(getNamespaceVersion(pkg))
   },character(1))
 }
@@ -47,17 +65,21 @@ environment(.workerVersions) <- baseenv()
   min(heap,pmax(0,room-pmin(room/4,256))/slots*.5)
 }
 #---------
-.checkPool <- function(cl,pkgs,options) {
+.checkPool <- function(cl,pkgs,options,own=FALSE) {
   packages <- unique(c('sdm','terra',unlist(pkgs,use.names=FALSE)))
   expected <- .workerVersions(packages)
-  versions <- parallel::clusterCall(cl,.workerVersions,packages)
+  lib <- dirname(getNamespaceInfo(asNamespace('sdm'),'path'))
+  controller <- list(host=Sys.info()[['nodename']],lib=lib,paths=unique(c(.libPaths(),lib)),
+                     restore=!own)
+  versions <- parallel::clusterCall(cl,.workerVersions,packages,controller)
   for (j in seq_along(versions)) {
     v <- versions[[j]]
     if (anyNA(v)) stop('Worker ',j,' cannot load ',paste(names(v)[is.na(v)],collapse=', '),'.')
     changed <- names(v)[which(v!=expected)]
     if (length(changed)) {
       msg <- paste0('Worker ',j,' has a different package version for ',
-                    paste(changed,collapse=', '),'. Restart workers with matching libraries.')
+                    paste(paste0(changed,' (worker ',v[changed],', controller ',expected[changed],')'),
+                          collapse=', '),'. Restart workers with matching libraries.')
       if ('sdm' %in% changed || options$strict) stop(msg)
       warning(msg,call.=FALSE)
     }

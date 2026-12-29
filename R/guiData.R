@@ -1,6 +1,6 @@
 # Data exploration and shared spatial view
 # Date (last update): Dec. 2026
-# Version 1.0
+# Version 1.1
 # Licence GPL v3
 #--------
 
@@ -118,13 +118,13 @@
     else barplot(table(v),col='#26867C',border=NA,ylab='Records',xlab=predictor)
     return(invisible(NULL))
   }
+  palette <- c('#81CDC1','#F1BC91','#AABBD6')
   sp <- x@species[[species]]
   if (is.null(sp@abundance) && is.null(.getNumericalRecords(sp)) && is.null(sp@Multinomial)) {
-    bg <- attr(sp,'backgroundIDs',exact=TRUE)
-    if (is.null(bg)) bg <- sp@background
-    y <- factor(ifelse(d$rID[ok] %in% bg,'Background',ifelse(y==1,'Presence','Absence')))
+    response <- .guiResponse(x,species,d$rID[ok])
+    y <- droplevels(response)
+    palette <- palette[match(levels(y),levels(response))]
   }
-  palette <- c('#81CDC1','#F1BC91','#AABBD6')
   if (!is.numeric(y) && !is.numeric(v)) {
     counts <- table(y,v)
     barplot(counts,col=palette,border='white',ylab='Records',xlab=predictor,
@@ -142,26 +142,8 @@
   .guiNeed(method %in% c('pearson','spearman'),'Choose Pearson or Spearman correlation.')
   z <- .guiTrain(x,vars)
   .guiNeed(nrow(z)>1L,'At least two training records are needed.')
+  for (v in vars) z[[v]][!is.finite(z[[v]])] <- NA_real_
   suppressWarnings(cor(z,use='pairwise.complete.obs',method=method))
-}
-
-.guiCorPlot <- function(z) {
-  n <- nrow(z)
-  at <- seq_len(n)
-  colors <- colorRampPalette(c('#B24A24','#F4BF9F','#F4F7F6','#83CFBE','#006860'))(101)
-  margin <- max(4,min(9,max(nchar(colnames(z)))*.5))
-  old <- par(mar=c(margin,margin,.4,.4),mgp=c(1,.4,0),xaxs='i',yaxs='i')
-  on.exit(par(old))
-  graphics::image(at,at,z[,n:1],col=colors,zlim=c(-1,1),axes=FALSE,xlab='',ylab='',
-    xlim=c(.5,n+.5),ylim=c(.5,n+.5))
-  graphics::abline(v=0:n+.5,h=0:n+.5,col='white')
-  axis(1,at,labels=colnames(z),las=2,tick=FALSE,cex.axis=min(.92,16/n))
-  axis(2,at,labels=rev(colnames(z)),las=1,tick=FALSE,cex.axis=min(.92,16/n))
-  if (n<=14) {
-    v <- as.vector(z[,n:1])
-    text(rep(at,n),rep(at,each=n),labels=ifelse(is.na(v),'NA',sprintf('%.2f',v)),
-      col=ifelse(is.finite(v) & abs(v)>.72,'white','#173B43'),cex=min(1,9/n))
-  }
 }
 
 # Keep the formula's data terms, transformations and survey effort intact.
@@ -356,6 +338,7 @@
     shiny::tabsetPanel(id='main_tabs',
       shiny::tabPanel('Summary',card(shiny::h3('Data summary'),shiny::verbatimTextOutput('summary'),
         shiny::h3('Training predictors'),shiny::tableOutput('predictors'))),
+      .guiExplorePanel(x),
       shiny::tabPanel('Distributions',panel(shiny::tagList(
         shiny::selectInput('species','Species',x@species.names),
         shiny::selectInput('predictor','Predictor',x@features.name),
@@ -365,9 +348,11 @@
         shiny::selectInput('method','Correlation',c('Pearson'='pearson','Spearman'='spearman')),
         shiny::selectizeInput('vars','Numeric predictors',vars,multiple=TRUE,
           options=list(placeholder='All numeric predictors',plugins=list('remove_button'))),
-        shiny::p('Orange indicates negative correlation. Green indicates positive correlation.'),
-        shiny::p('Blank cells or NA indicate that correlation is undefined.')),
-        'Predictor correlations','Pairwise complete training records across species.','correlation')),
+        shiny::selectInput('style','Display',c('Circles'='circle','Squares'='square','Heatmap'='color')),
+        shiny::checkboxInput('numbers','Show values when space allows',TRUE),
+        shiny::selectInput('engine','Plot with',c('Automatic'='auto','Base R'='base','corrplot'='corrplot')),
+        shiny::p('Orange indicates a negative correlation and teal a positive one. A dash means the correlation is undefined.')),
+        'Predictor correlations',shiny::textOutput('cor_note',inline=TRUE),'correlation')),
       .guiSelectionPanel(x,updateName),.guiMapPanel(x)))
   server <- function(input,output,session) {
     done <- FALSE
@@ -394,7 +379,29 @@
       .guiDistribution(x,shiny::req(input$species),shiny::req(input$predictor),shiny::req(input$distribution))
     },res=108)
     correlations <- shiny::reactive(.guiCorrelation(x,input$vars,shiny::req(input$method)))
-    output$correlation <- shiny::renderPlot(.guiCorPlot(correlations()),res=108)
+    rendered <- shiny::reactiveVal(NULL)
+    output$correlation <- shiny::renderPlot({
+      engine <- .guiCorPlot(correlations(),if (is.null(input$style)) 'circle' else input$style,
+                            if (is.null(input$engine)) 'auto' else input$engine,!identical(input$numbers,FALSE))
+      rendered(engine)
+      invisible(NULL)
+    },res=108)
+    output$cor_note <- shiny::renderText({
+      engine <- shiny::req(rendered())
+      paste(if (engine=='base') 'Base R.' else 'corrplot.',
+            'Pairwise complete training records across species.')
+    })
+    if (length(.guiExploreVars(x))) {
+      detail <- function(sp,v) {
+        shiny::updateSelectInput(session,'species',selected=sp)
+        shiny::updateSelectInput(session,'predictor',selected=v)
+        shiny::updateRadioButtons(session,'distribution',selected='response')
+        shiny::updateTabsetPanel(session,'main_tabs',selected='Distributions')
+      }
+      shiny::observeEvent(shiny::req(identical(input$main_tabs,'Explore')),{
+        .guiExploreServer(x,detail)
+      },once=TRUE)
+    }
     .guiSelectionServer(x,updateName,finish)
     .guiMapServer(x)
   }

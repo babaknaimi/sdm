@@ -1,6 +1,6 @@
 # Cached diagnostics shared by the R and graphical interfaces
 # Date (last update): Dec. 2026
-# Version 1.1
+# Version 1.2
 # Licence GPL v3
 #---------
 
@@ -8,7 +8,7 @@
 # lets a getter retain its result without assigning into the caller's workspace.
 .newDiagnostics <- function(x,items=list()) {
   e <- new.env(parent=emptyenv())
-  e$version <- 1L
+  e$version <- 2L
   e$items <- items
   e$hits <- e$misses <- 0L
   attr(x,'diagnostics') <- NULL  # Earlier files used an informal attribute.
@@ -16,24 +16,51 @@
   x
 }
 
-# These are shared references under R's copy-on-modify rules. Never include
-# the enclosing object or the cache itself. Check for edits through an alias.
-.diagnosticState <- function(x) {
-  list(x@models,x@data,x@setting,x@recordIDs,x@replicates,x@run.info)
+.diagnosticFit <- function(x,mi,i) {
+  x@models[[as.character(mi$species[i])]][[as.character(mi$method[i])]][[as.character(mi$modelID[i])]]
+}
+
+# Detect edits through aliases using R's copy-on-modify references. Keep
+# prediction inputs and evaluation scores for the requested fits only.
+# Individual permutation scores are outputs, never inputs to a diagnostic.
+.diagnosticState <- function(x,items) {
+  mi <- x@run.info
+  ids <- unlist(lapply(items,function(z) z$key$id),use.names=FALSE)
+  rows <- which(mi$modelID %in% ids)
+  inputs <- lapply(rows,function(i) {
+    a <- attributes(.diagnosticFit(x,mi,i))
+    a$varImportance <- a$errorLog <- NULL
+    a
+  })
+  names(inputs) <- mi$modelID[rows]
+  list(inputs=inputs,data=x@data,setting=x@setting,recordIDs=x@recordIDs,
+       replicates=x@replicates,info=mi)
+}
+
+.diagnosticValid <- function(x,e) {
+  if (!length(e$items)) return(FALSE)
+  # Earlier live objects kept the complete collection in the snapshot.
+  if (identical(e$version,1L))
+    return(identical(e$state,list(x@models,x@data,x@setting,x@recordIDs,x@replicates,x@run.info)))
+  identical(e$state,.diagnosticState(x,e$items))
 }
 
 .diagnosticStore <- function(x) {
   # Older objects loaded directly by readRDS still support uncached calls.
   if (!.hasSlot(x,'modelCache')) return(NULL)
   e <- x@modelCache
-  if (!is.environment(e) || !identical(e$version,1L)) return(NULL)
+  if (!is.environment(e) || !isTRUE(e$version %in% 1:2)) return(NULL)
   # A direct readRDS of a write.sdm archive lacks the guard. On first
   # access discard the unverified entries, then cache fresh calculations.
   if (isTRUE(e$saved)) e$saved <- NULL
-  if (length(e$items) && !identical(e$state,.diagnosticState(x))) {
+  if (!.diagnosticValid(x,e)) {
     e$items <- list()
     e$state <- NULL
+  } else if (identical(e$version,1L)) {
+    e$items <- .diagnosticKeys(e$items)
+    e$state <- .diagnosticState(x,e$items)
   }
+  e$version <- 2L
   e
 }
 
@@ -47,8 +74,18 @@
 
 # An omitted partition and an explicit pooled request use the same rows.
 .diagnosticKey <- function(key) {
-  if (identical(key$type,'importance') && is.null(key$wtest)) key$wtest <- 'pooled'
+  if (identical(key$type,'importance')) {
+    key$ensemble <- TRUE
+    if (is.null(key$wtest)) key$wtest <- 'pooled'
+  }
   key
+}
+
+# Older archives may have both pooled and default scores. Keep the most
+# recently used permutation result for each equivalent request.
+.diagnosticKeys <- function(items) {
+  for (i in seq_along(items)) items[[i]]$key <- .diagnosticKey(items[[i]]$key)
+  items[!duplicated(lapply(items,function(z) z$key))]
 }
 
 # Only cache completed calculations. The 'value' promise is forced on a miss.
@@ -67,7 +104,7 @@
   methods <- mi$method[mi$modelID %in% key$id]
   if (!all(methods %in% .sdmOptions$getOption('builtinMethods'))) return(value)
   paths <- vapply(match(key$id,mi$modelID),function(i) {
-    fit <- x@models[[as.character(mi$species[i])]][[as.character(mi$method[i])]][[as.character(mi$modelID[i])]]
+    fit <- .diagnosticFit(x,mi,i)
     if (inherits(fit@object,'.sdmDiskModel')) fit@object$file else ''
   },character(1))
   if (any(nzchar(paths))) {
@@ -92,7 +129,7 @@
   # Keep the most recent entries within both limits.
   keep <- seq_along(items)<=16L & cumsum(vapply(items,function(z) z$bytes,numeric(1)))<=16*1024^2
   e$items <- items[keep]
-  e$state <- if (any(keep)) .diagnosticState(x)
+  e$state <- if (any(keep)) .diagnosticState(x,e$items)
   result
 }
 
@@ -125,18 +162,12 @@
   items <- list()
   # Version 1 results are compatible with the earlier diagnostics attribute.
   e <- if (.hasSlot(x,'modelCache')) x@modelCache else attr(x,'diagnostics',exact=TRUE)
-  if ((is.environment(e) || is.list(e)) && identical(e$version,1L)) {
+  if ((is.environment(e) || is.list(e)) && isTRUE(e$version %in% 1:2)) {
     saved <- from.file && (is.list(e) || isTRUE(e$saved))
-    if (saved || (length(e$items) && identical(e$state,.diagnosticState(x))))
-      items <- e$items
-  }
-  if (length(items) && !.hasSlot(x,'modelCache')) {
-    # Old archives can have both pooled and default scores. Keep the
-    # most recently used permutation result for each equivalent request.
-    for (i in seq_along(items)) items[[i]]$key <- .diagnosticKey(items[[i]]$key)
-    items <- items[!duplicated(lapply(items,function(z) z$key))]
+    if (saved || .diagnosticValid(x,e))
+      items <- .diagnosticKeys(e$items)
   }
   x <- .newDiagnostics(x,items)
-  if (length(items)) x@modelCache$state <- .diagnosticState(x)
+  if (length(items)) x@modelCache$state <- .diagnosticState(x,items)
   x
 }

@@ -15,20 +15,32 @@ Use \code{refresh=TRUE} to recompute and replace the result. For a fresh
 permutation experiment use \code{set.seed} before refreshing. Use
 \code{cache=FALSE} to calculate without reading or updating the cache.
 The same controls work with \code{\link{rcurve}} on fitted models.
-Individual importance computed at fitting remains with each model.
+Individual importance computed at fitting stays in that model's
+\code{varImportance} slot. For example, \code{getVarImp(m, 1)} reads
+the stored scores for model 1. Selecting several numeric IDs combines
+individual results without creating another entry. In contrast,
+\code{getVarImp(m, "ensemble")} permutes predictors for the combined
+prediction. These scores can differ from averaged individual scores
+even when both use the same pooled records.
 
 The most recently used result is first in \code{m@modelCache$items}.
 Each entry contains \code{key}, \code{value} and the estimated size in
 \code{bytes}. Keys distinguish model IDs, species, ensemble settings,
 partitions, grid sizes, test inclusion and summary functions as applicable.
+An importance entry has \code{key$type == "importance"} and
+\code{key$ensemble == TRUE}. The value \code{key$wtest == "pooled"}
+describes the records used for the calculation.
 The cache retains at most 16 results with a combined estimated size of
 16 MiB. Custom summaries, user-registered methods and expression filters
 are evaluated afresh. Results can be evicted if space is needed.
 
 The slot holds a reference environment so a getter can update the list
 without reassigning the fitted object. Assignments such as \code{y <- m}
-share the environment. Editing the fitted slots invalidates results on
-the next lookup. For changes to external state or in-place edits within
+share the environment. To detect edits on the next lookup, the internal
+\code{state} field holds shared references to the data, settings and
+prediction inputs of the models used in the cached results. It excludes
+individual importance scores. Changing fitted coefficients or the source
+data invalidates the results. For changes to external state or in-place edits within
 environments, clear the list with \code{m@modelCache$items <- list()}.
 Subsetting and addition create independent caches.
 
@@ -44,6 +56,9 @@ without the slot still compute diagnostics without caching.
 set.seed(17)
 d <- data.frame(bird=rbinom(100,1,.5), a=rnorm(100), b=rnorm(100))
 m <- sdm(bird~., sdmData(bird~.,train=d), "glm", seed=17)
+v <- getVarImp(m, 1)
+identical(v, m@models$bird$glm[["1"]]@varImportance$pooled)
+length(m@modelCache$items)
 r <- getResponseCurve(m, 1)
 again <- getResponseCurve(m, 1)
 length(m@modelCache$items)

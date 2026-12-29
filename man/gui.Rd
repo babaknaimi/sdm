@@ -24,8 +24,33 @@ Use \code{installAll("shiny")} if needed.
 }
 \details{
 \strong{Data explorer.} Inspect predictor summaries, distributions and
-relationships with individual responses. Pearson or Spearman correlations
-use pairwise complete training records. Variable selection uses complete
+relationships with individual responses.
+
+In Explore, select up to eight predictors, including factors. Predictor
+pairs uses training records for the selected species. Filter those records
+by response or group. In Species vs predictors, choose up to eight
+responses. Each row uses that species' available training data, independently
+of the filters on the other views. Independent test records are excluded.
+
+The base R matrices support cell clicks. Click a diagonal cell or a
+species cell to open Distributions. Click another predictor pair for Linked
+views. Drag a rectangle in predictor space or, when available, in the
+original sampling coordinates. The highlighted rows correspond by record
+ID. Double-click to clear or use Save IDs to export a CSV. The selection
+does not change the training data. On large data sets the plots limit the
+number of points drawn. Correlations, counts and selections use all
+applicable records.
+
+Correlation displays circles, squares or a heatmap. Pearson and Spearman
+coefficients use pairwise complete, finite numeric training records across
+species. A dash indicates an undefined coefficient. Automatic rendering
+tries \pkg{GGally} for pairs and species panels and \pkg{corrplot} for the
+correlation matrix. Both are optional. To install them explicitly, use
+\code{installAll(c("GGally","corrplot"))}. The explorer falls back to
+base R when a renderer is unavailable or unsuitable, including pairs
+plots with more than 8,000 rows. Choose Base R to enable cell clicks.
+
+Variable selection uses complete
 numeric training records and the optional \pkg{usdm} functions
 \code{vifstep} and \code{vifcor}. Review and edit the suggested removals,
 or select them manually. Factors, survey effort and named inputs to

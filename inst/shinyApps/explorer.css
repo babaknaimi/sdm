@@ -40,3 +40,11 @@ body > .container-fluid{max-width:1450px;padding:0 3.4% 32px}
 .sdm-results details{margin-top:12px;border-top:1px solid #d5e0df;padding-top:12px}
 .sdm-results summary{color:#006b66;cursor:pointer;font-size:14px;font-weight:600}
 .sdm-results details pre{margin-top:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.sdm-linked{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:16px;margin:12px 0}
+.sdm-records{font-weight:600;color:#174b48;font-size:15px}
+.sdm-key{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:14px;align-items:center;margin:4px 0 20px}
+.sdm-key strong{margin-right:7px;font-size:16px}
+#explore-view{margin-top:0}
+.sdm-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sdm-actions .btn{font-size:13px;border:1px solid #afc7c5;padding:8px 11px;color:#175551;border-radius:5px}
+.sdm-actions .btn:hover{background:#e5f3f0;color:#104542}
