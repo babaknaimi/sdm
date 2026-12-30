@@ -33,7 +33,7 @@ getRoc(x, p,...)
   \item{run}{if x is \code{sdmModels}, and the models are fitted through a replication procedure, run specifies which runs of the partitioning (replications) are required; if NULL, all are considered}
   \item{wtest}{evaluation for which test datasets are required, maximum 2 names from 'training', 'test.dep', 'test.indep' (i.e., evaluation for training data, dependent test dataset, and independent test dataset, respectively)}
   \item{smooth}{Logical. Use a running-line smoother for display, keeping the endpoints and bounding the result between zero and one. The AUC uses the original scores.}
-  \item{legend}{logical, specified whether a legend including AUC statistic is required on the plot}
+  \item{legend}{logical, specifies whether a legend including AUC statistic is required on the plot}
   \item{...}{For \code{roc}, graphical parameters and the options below. For \code{getRoc}, model selection arguments.}
   }
 \details{

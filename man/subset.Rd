@@ -12,9 +12,9 @@
 \title{Subset models in a sdmModels object}
 
 \description{
-This function extracts a subset of models from a \code{sdmModels} object. In generates a new object of the same type as the original object. In \code{sdmModels}, modelID provides the unique IDs.
+This function extracts a subset of models from a \code{sdmModels} object. It generates a new object of the same type as the original object. In \code{sdmModels}, modelID provides the unique IDs.
 
-Instead of using the \code{subset} function, double brackes '[[ ]]' can be used.
+Instead of using the \code{subset} function, double brackets '[[ ]]' can be used.
 }
 
 
@@ -41,9 +41,6 @@ Arguments:
 }
 }
 
-\details{
-#
-}
 
 \value{
 sdmModels object

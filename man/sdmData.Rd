@@ -172,7 +172,7 @@ d <- sdmData(~. + coords(x + y), train = df)
 
 d
 
-#--- or it can be customized wich species and which covariates are needed:
+#--- or it can be customized which species and which covariates are needed:
 d <- sdmData(formula = sp1 + sp2 + sp3 ~ b15 + NDVI + f(categoric1) + coords(x + y), train = df) 
 
 d # 3 species, 3 covariates, and coordinates

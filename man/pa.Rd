@@ -111,7 +111,7 @@ pr.pa <- pa(x = pr, y = th[,2])
 
 plot(pr.pa)
 #--------------
-# to obtain to presence-absence based on "ensemble":
+# to obtain presence-absence based on "ensemble":
 
 en.pa <- pa(x = en, y = m, id = "ensemble", opt = 2)
 

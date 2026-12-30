@@ -93,7 +93,7 @@ Naimi, B., Araujo, M.B. (2016) sdm: a reproducible and extensible R platform for
 \url{https://www.biogeoinformatics.org/}
 }
 
-\seealso{# }
+\seealso{\code{\link{sdm}}, \code{\link{ensemble}}}
 
 \examples{
 \dontrun{
@@ -102,9 +102,9 @@ file <- system.file("external/species.shp", package = "sdm") # get the location 
 
 species <- vect(file) # read the shapefile
 
-path <- system.file("external", package = "sdm") # path to the folder contains the data
+path <- system.file("external", package = "sdm") # path to the folder containing the data
 
-lst <- list.files(path = path, pattern = 'asc$', full.names = TRUE) # list the full patha and names of the raster files 
+lst <- list.files(path = path, pattern = 'asc$', full.names = TRUE) # list the full path and names of the raster files 
 
 
 # rast is a function in the terra package, to read/create a multi-layers SpatRaster dataset
@@ -127,7 +127,7 @@ p2 <- predict(object = m, newdata = preds, filename = 'preds.img', mean = TRUE)
 plot(p2)
 
 # for parallel processing, check number of cores in your machine using detectCores() function in parallel package.
-# use less cores than the total available in your machine.
+# use fewer cores than the total available in your machine.
 p3 <- predict(object = m, newdata = preds, filename = 'preds_parallel.tif', parallelSetting = list(ncore = 2))
 
 }

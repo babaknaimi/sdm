@@ -24,7 +24,7 @@ An S4 class representing sdm dataset \code{sdmdata}
 
 \item{\code{groups}}{a list including information on groups in the dataset}
 
-\item{\code{sdmFormula}}{an object of class sdmFormula containing the formula and its' terms defined by user}
+\item{\code{sdmFormula}}{an object of class sdmFormula containing the formula and its terms defined by user}
 
 \item{\code{errorLog}}{reports on errors in the data raised through data cleaning (e.g., NA, duplications, etc.)}
 }}

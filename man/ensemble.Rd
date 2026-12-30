@@ -88,11 +88,11 @@ Missing predictions at a site or cell redistribute the adjusted weights over the
  
  -- 'pa': mean of predicted presence-absence values (predicted probabilities are first converted to presence-absence given a threshold (\code{opt} defines which threshold optimisation strategy should be used), then they are averaged).
  
- -- 'mean-weighted': a two step averaging, that can be used when several replications are available for each modelling methods (e.g., fitted through bootstrapping or cross-validation resampling approaches); it first takes an unweighted mean over the predicted values of multiple replications for each method (within model averaging), then a weighted mean is employed to combine the probabilities of different methods (between models averaging).
+ -- 'mean-weighted': a two step averaging, that can be used when several replications are available for each modelling method (e.g., fitted through bootstrapping or cross-validation resampling approaches); it first takes an unweighted mean over the predicted values of multiple replications for each method (within model averaging), then a weighted mean is employed to combine the probabilities of different methods (between models averaging).
 
 -- 'mean-unweighted': same as the previous one, but an unweighted mean is also used for the second step (instead of weighted mean).
 
--- 'median-weighted': same as the 'mean-weighted, but the median is used in the first step.
+-- 'median-weighted': same as the 'mean-weighted', but the median is used in the first step.
 
 -- 'median-unweighted': another two-step method, median is used for the first step and unweighted mean is used for the second step.
 
@@ -137,7 +137,7 @@ Naimi, B., Araujo, M.B. (2016) sdm: a reproducible and extensible R platform for
 \url{https://www.biogeoinformatics.org/}
 }
 
-\seealso{# }
+\seealso{\code{\link{sdm}}, \code{\link{predict}}, \code{\link{evaluates}}}
 
 \examples{
 \dontrun{
@@ -147,7 +147,7 @@ file <- system.file("external/species.shp", package = "sdm") # get the location 
 
 species <- vect(file) # read the shapefile
 
-path <- system.file("external", package = "sdm") # path to the folder contains the data
+path <- system.file("external", package = "sdm") # path to the folder containing the data
 
 lst <- list.files(path = path, pattern = 'asc$', full.names = TRUE) # list the full path and name(s) of the raster files 
 
